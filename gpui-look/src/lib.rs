@@ -2,6 +2,9 @@
 //! its theme, the desktop style's controls (`NativeControls`), the toolkit's own drawings
 //! (`ToolkitControls`) on Linux, AppKit's (`MacControls`) on macOS.
 
+pub mod dialogs;
+pub mod frame;
+
 use gpui_kit::component::menu::MenuShape;
 use gpui_kit::component::scroll::ScrollbarMode;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

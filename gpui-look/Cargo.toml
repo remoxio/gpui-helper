@@ -18,3 +18,7 @@ raw-window-handle = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAppearance", "NSApplication", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSGraphics", "NSResponder", "NSScroller", "NSView", "NSWindow"] }
+
+# A dialog window's handle, for what GPUI does not do on Windows.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"

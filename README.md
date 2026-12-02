@@ -10,7 +10,7 @@ it runs on. It is Spark Commander's, shared so other apps can use it too.
 | `gpui-pre-linux/` | GPUI's Linux backend 0.3.9, patched | Apache-2.0 |
 | `desktop-look/` | the desktop's look: light or dark, colours, fonts, the control style (Breeze, Windows 11, libadwaita), title bars, window buttons, the icon theme; no GPUI | MIT OR Apache-2.0 |
 | `desktop-look/helpers/` | small programs through which KDE's Qt style, a GTK 3 theme or libadwaita draw controls and give their colours | MIT OR Apache-2.0 |
-| `gpui-look/` | the look applied to GPUI Kit: its theme, `NativeControls`, `ToolkitControls`, `MacControls` | MIT OR Apache-2.0 |
+| `gpui-look/` | the look applied to GPUI Kit: its theme, `NativeControls`, `ToolkitControls`, `MacControls`; dialogs as each desktop has them (`dialogs`: modal windows of their own on Linux and macOS, Windows 11's ContentDialog in the window, GNOME's alerts, buttons in the desktop's order); dialog and title-bar frames (`frame`) | MIT OR Apache-2.0 |
 
 The first commit, tagged `upstream-0.7.3`, holds the three crates exactly as
 published on crates.io, so `git diff upstream-0.7.3 -- gpui-component` shows
