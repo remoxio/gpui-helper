@@ -8,7 +8,7 @@ use crate::{StyleSized as _, ThemeStyled as _};
 use gpui::{
     AnyElement, App, Axis, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder, relative, rems,
+    prelude::FluentBuilder, px, relative, rems,
 };
 use gpui_base::{Radio as BaseRadio, RadioGroup as BaseRadioGroup};
 
@@ -185,6 +185,20 @@ impl RenderOnce for Radio {
             .clone();
         let is_focused = focus_handle.is_focused(window);
         let disabled = self.disabled;
+        // SparkCommander patch: the toolkit's circle, see `ToolkitControls`.
+        let toolkit = crate::toolkit::drawn(cx, |controls| controls.radio.as_ref());
+        let drawn_size = toolkit.as_ref().map(|(scale, images)| {
+            let size = images[0].0[crate::toolkit::NORMAL].size(0);
+            (px(size.width.0 as f32 / scale), px(size.height.0 as f32 / scale))
+        });
+        // SparkCommander patch: the circle and the label's first line centred on each other.
+        let mark = match (drawn_size, cx.try_global::<crate::NativeControls>(), cx.try_global::<crate::MacControls>()) {
+            (Some((_, height)), _, _) => height,
+            (None, Some(native), _) => native.check_size,
+            (None, None, Some(_)) => px(16.),
+            (None, None, None) => indicator_size.to_pixels(window.rem_size()),
+        };
+        let (mark_top, label_top) = crate::checkbox::centred(mark, self.size, window);
         let accessibility_label = self
             .accessibility_label
             .clone()
@@ -203,6 +217,7 @@ impl RenderOnce for Radio {
 
         self.base
             .id(self.id.clone())
+            .group(crate::toolkit::RADIO)
             .checked(self.checked)
             .disabled(self.disabled)
             .track_focus(&focus_handle)
@@ -234,25 +249,67 @@ impl RenderOnce for Radio {
                     .relative()
                     .size(indicator_size)
                     // Center on the first 1.25em line, including when the label wraps.
-                    .when(has_content, |this| this.mt(indicator_size * 0.125))
+                    .when(has_content, |this| this.mt(mark_top))
                     .flex_shrink_0()
                     .rounded_full_style(cx)
                     .border_1()
-                    .border_color(border_color)
-                    .map(|this| match self.checked {
-                        false => this.bg(cx.theme().input_background()),
-                        true if disabled => this.bg(bg),
-                        true => this.bg(cx.theme().tokens.primary),
-                    })
-                    .child(checkbox_check_icon(
-                        self.id, self.size, checked, disabled, window, cx,
-                    )),
+                    // SparkCommander patch: the desktop style's circle and dot, see `NativeControls`; AppKit's, see `MacControls`.
+                    .map(|this| match (toolkit.clone(), cx.try_global::<crate::NativeControls>().copied(), cx.try_global::<crate::MacControls>().copied()) {
+                        (Some((_, images)), _, _) => {
+                            let (width, height) = drawn_size.unwrap_or_default();
+                            let images = images[checked as usize].clone();
+                            this.w(width).h(height).border_0().child(crate::toolkit::layers(crate::toolkit::RADIO, disabled, move |state| {
+                                crate::toolkit::picture(images.0[state].clone())
+                            }))
+                        }
+                        (None, None, Some(mac)) => {
+                            let fill = if checked && !disabled { mac.accent } else { mac.well };
+                            let dot = if disabled { mac.disabled_text } else { mac.on_accent };
+                            this.size(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_color(cx.theme().transparent)
+                                .bg(if disabled { fill.opacity(0.5) } else { fill })
+                                .when(checked, |this| this.child(div().size(px(5.)).rounded_full().bg(dot)))
+                        }
+                        (None, Some(native), _) => {
+                            let (border, fill) = match checked {
+                                true => (native.checked_frame, native.checked_fill),
+                                false => (native.check_frame, native.check_fill),
+                            };
+                            let dim = if disabled { 0.5 } else { 1. };
+                            native
+                                .check_frame_width(this.size(native.check_size))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_color(border.opacity(dim))
+                                .bg(fill.opacity(dim))
+                                .when(checked, |this| {
+                                    this.child(div().size(native.radio_dot).rounded_full().bg(native.mark.opacity(dim)))
+                                })
+                        }
+                        (None, None, None) => this
+                            .border_color(border_color)
+                            .map(|this| match self.checked {
+                                false => this.bg(cx.theme().input_background()),
+                                true if disabled => this.bg(bg),
+                                true => this.bg(cx.theme().tokens.primary),
+                            })
+                            .child(checkbox_check_icon(
+                                self.id, self.size, checked, disabled, window, cx,
+                            )),
+                    }),
             )
             .when(!self.children.is_empty() || self.label.is_some(), |this| {
                 this.child(
+                    // SparkCommander patch: the room beside the circle, so a long label wraps inside the row.
                     v_flex()
-                        .w_full()
+                        .flex_1()
+                        .min_w_0()
                         .line_height(relative(1.25))
+                        .pt(label_top)
                         .gap_1()
                         .when_some(self.label, |this, label| {
                             this.child(

@@ -20,6 +20,15 @@ mod title_bar;
 mod touch_selection;
 mod virtual_list;
 mod window_border;
+// SparkCommander patch: see `NativeControls`.
+mod native;
+pub use native::{DialogFrame, NativeControls, WindowClose};
+// SparkCommander patch: see `ToolkitControls`.
+mod toolkit;
+pub use toolkit::{StateImages, ToolkitCombo, ToolkitControls, ToolkitField, ToolkitMenus, ToolkitTabs, state_layers};
+// SparkCommander patch: see `MacControls`.
+mod mac;
+pub use mac::{AlertIcon, MacControls};
 mod window_ext;
 
 pub(crate) mod actions {
@@ -121,7 +130,9 @@ pub use theme::*;
 pub use time::{calendar, date_picker, time_field};
 pub use title_bar::*;
 pub use virtual_list::{VirtualList, VirtualListScrollHandle, h_virtual_list, v_virtual_list};
-pub use window_border::{WindowBorder, window_border, window_paddings};
+pub use window_border::{CompositorFrame, WindowBorder, WindowCornerRadius, bottom_corners, top_corners, window_border, window_paddings};
+// SparkCommander patch: see `Veil`.
+pub use root::Veil;
 pub use window_ext::WindowExt;
 
 rust_i18n::i18n!("locales", fallback = "en");

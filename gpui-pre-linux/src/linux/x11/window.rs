@@ -7,8 +7,8 @@ use gpui::{
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
-    px,
+    WindowDecorations, WindowKind, WindowParams, WindowVisibility, point,
+    popup::PopupNotSupportedError, px,
 };
 use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
@@ -19,7 +19,7 @@ use x11rb::{
     connection::Connection,
     cookie::{Cookie, VoidCookie},
     errors::ConnectionError,
-    properties::{WmHints, WmSizeHints},
+    properties::{WmHints, WmSizeHints, WmSizeHintsSpecification},
     protocol::{
         sync,
         xinput::{self, ConnectionExt as _},
@@ -292,6 +292,13 @@ pub struct X11WindowState {
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    /// SparkCommander patch: not resizable: as small and as large as it is, so the
+    /// window manager offers no maximize; kept so as the app resizes it.
+    fixed_size: bool,
+    /// SparkCommander patch: the size a fixed-size window was last asked to take, device pixels (`resize`).
+    asked_size: Option<(u32, u32)>,
+    /// SparkCommander patch: false: the window manager offers no minimize (a dialog's, as Qt's).
+    minimizable: bool,
 }
 
 impl X11WindowState {
@@ -533,6 +540,11 @@ impl X11WindowState {
             bounds.size.height = 600.into();
         }
 
+        // SparkCommander patch: a window given a display is put exactly where asked
+        // (upstream nudges every window 2 px right, which would creep on each start).
+        let placed = params.display_id.is_some();
+        let x = bounds.origin.x.0 + if placed { 0 } else { 2 };
+
         check_reply(
             || {
                 format!(
@@ -540,7 +552,7 @@ impl X11WindowState {
                     visual.depth,
                     x_window,
                     visual_set.root,
-                    bounds.origin.x.0 + 2,
+                    x,
                     bounds.origin.y.0,
                     bounds.size.width.0,
                     bounds.size.height.0
@@ -550,7 +562,7 @@ impl X11WindowState {
                 visual.depth,
                 x_window,
                 visual_set.root,
-                (bounds.origin.x.0 + 2) as i16,
+                x as i16,
                 bounds.origin.y.0 as i16,
                 bounds.size.width.0 as u16,
                 bounds.size.height.0 as u16,
@@ -671,17 +683,19 @@ impl X11WindowState {
 
                 // We set the modal state for dialog windows, so that the window manager
                 // can handle it appropriately (e.g., prevent interaction with the parent window
-                // while the dialog is open).
-                check_reply(
-                    || "X11 ChangeProperty32 setting modal state for dialog window failed.",
-                    xcb.change_property32(
-                        xproto::PropMode::REPLACE,
-                        x_window,
-                        atoms._NET_WM_STATE,
-                        xproto::AtomEnum::ATOM,
-                        &[atoms._NET_WM_STATE_MODAL],
-                    ),
-                )?;
+                // while the dialog is open). SparkCommander patch: not for GNOME Shell.
+                if crate::linux::modal_for_compositor() {
+                    check_reply(
+                        || "X11 ChangeProperty32 setting modal state for dialog window failed.",
+                        xcb.change_property32(
+                            xproto::PropMode::REPLACE,
+                            x_window,
+                            atoms._NET_WM_STATE,
+                            xproto::AtomEnum::ATOM,
+                            &[atoms._NET_WM_STATE_MODAL],
+                        ),
+                    )?;
+                }
             }
 
             check_reply(
@@ -790,6 +804,18 @@ impl X11WindowState {
                     Some((f32::from(size.width) as i32, f32::from(size.height) as i32));
             }
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
+            // SparkCommander patch: see `fixed_size`.
+            if !params.is_resizable {
+                let size = (bounds.size.width.0, bounds.size.height.0);
+                (size_hints.min_size, size_hints.max_size) = (Some(size), Some(size));
+            }
+            // SparkCommander patch: the window manager keeps a given place (the
+            // monitor the window was closed on) rather than choosing one, and puts
+            // the window itself there, not its frame.
+            if placed {
+                size_hints.position = Some((WmSizeHintsSpecification::UserSpecified, x, bounds.origin.y.0));
+                size_hints.win_gravity = Some(xproto::Gravity::STATIC);
+            }
             check_reply(
                 || {
                     format!(
@@ -802,14 +828,18 @@ impl X11WindowState {
 
             if let Some(image) = params.icon {
                 // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html#id-1.6.13
-                let property_size = 2 + (image.width() * image.height()) as usize;
-                let mut property_data: Vec<u32> = Vec::with_capacity(property_size);
-                property_data.push(image.width());
-                property_data.push(image.height());
-                property_data.extend(image.pixels().map(|px| {
-                    let [r, g, b, a]: [u8; 4] = px.0;
-                    u32::from_le_bytes([b, g, r, a])
-                }));
+                let mut property_data: Vec<u32> = Vec::new();
+                // SparkCommander patch: every size, so the window manager picks one near what it shows.
+                let sizes = match image.width() == image.height() {
+                    true => crate::linux::window_icon::sizes(image.as_raw(), image.width()),
+                    false => vec![(image.width(), image.as_raw().to_vec())],
+                };
+                for (side, rgba) in sizes {
+                    let height = rgba.len() as u32 / 4 / side.max(1);
+                    property_data.push(side);
+                    property_data.push(height);
+                    property_data.extend(rgba.chunks_exact(4).map(|px| u32::from_le_bytes([px[2], px[1], px[0], px[3]])));
+                }
 
                 check_reply(
                     || "X11 ChangeProperty32 for _NET_ICON_NAME failed.",
@@ -856,6 +886,9 @@ impl X11WindowState {
                 last_insets: [0, 0, 0, 0],
                 edge_constraints: None,
                 accesskit_adapter: None,
+                fixed_size: !params.is_resizable,
+                asked_size: None,
+                minimizable: params.is_minimizable,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
             })
@@ -1298,13 +1331,20 @@ impl X11WindowStatePtr {
             let is_resize = bounds.size.width != state.bounds.size.width
                 || bounds.size.height != state.bounds.size.height;
 
-            // If it's a resize event (only width/height changed), we ignore `bounds.origin`
-            // because it contains wrong values.
-            if is_resize {
-                state.bounds.size = bounds.size;
-            } else {
-                state.bounds = bounds;
-            }
+            // SparkCommander patch: the origin as the server has it, the window's on the
+            // screen: a resize's event carries none worth having (upstream kept the old one),
+            // and the window manager may move the window as it resizes it (GNOME's grows a
+            // window drawing its own frame around its shadow).
+            let fallback = if is_resize { state.bounds.origin } else { bounds.origin };
+            let origin = self
+                .xcb
+                .translate_coordinates(self.x_window, state.x_root_window, 0, 0)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map_or(fallback, |at| {
+                    point(px(at.dst_x as f32 / state.scale_factor), px(at.dst_y as f32 / state.scale_factor))
+                });
+            state.bounds = Bounds { origin, size: bounds.size };
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
             if let Some(renderer) = &mut state.renderer {
@@ -1437,10 +1477,35 @@ impl PlatformWindow for X11Window {
     }
 
     fn resize(&mut self, size: Size<Pixels>) {
-        let state = self.0.state.borrow();
+        let mut state = self.0.state.borrow_mut();
         let size = size.to_device_pixels(state.scale_factor);
         let width = size.width.0 as u32;
         let height = size.height.0 as u32;
+        let mut changes = xproto::ConfigureWindowAux::new().width(width).height(height);
+        // SparkCommander patch: see `fixed_size`. Resized as it fits what it shows (a dialog), it keeps its
+        // centre where it was (it was centred over its owner at its first size): moved by half the change,
+        // the window itself placed (static gravity), as window managers leave a resize's own gravity aside.
+        if state.fixed_size {
+            // Asked again before the server has it: nothing new, and not moved twice.
+            if state.asked_size == Some((width, height)) {
+                return;
+            }
+            let was = state.bounds.size.to_device_pixels(state.scale_factor);
+            let (was_width, was_height) = state.asked_size.unwrap_or((was.width.0 as u32, was.height.0 as u32));
+            state.asked_size = Some((width, height));
+            let mut size_hints = WmSizeHints::new();
+            let size = (width as i32, height as i32);
+            (size_hints.min_size, size_hints.max_size) = (Some(size), Some(size));
+            let at = self.0.xcb.translate_coordinates(self.0.x_window, state.x_root_window, 0, 0).ok().and_then(|cookie| cookie.reply().ok());
+            if let Some(at) = at {
+                let x = i32::from(at.dst_x) + (was_width as i32 - width as i32) / 2;
+                let y = i32::from(at.dst_y) + (was_height as i32 - height as i32) / 2;
+                size_hints.position = Some((WmSizeHintsSpecification::UserSpecified, x, y));
+                size_hints.win_gravity = Some(xproto::Gravity::STATIC);
+                changes = changes.x(x).y(y);
+            }
+            check_reply(|| "X11 change of WM_SIZE_HINTS failed.", size_hints.set_normal_hints(&self.0.xcb, self.0.x_window)).log_err();
+        }
 
         check_reply(
             || {
@@ -1449,12 +1514,7 @@ impl PlatformWindow for X11Window {
                     width, height
                 )
             },
-            self.0.xcb.configure_window(
-                self.0.x_window,
-                &xproto::ConfigureWindowAux::new()
-                    .width(width)
-                    .height(height),
-            ),
+            self.0.xcb.configure_window(self.0.x_window, &changes),
         )
         .log_err();
         xcb_flush(&self.0.xcb);
@@ -1928,10 +1988,15 @@ impl PlatformWindow for X11Window {
         }
 
         // https://github.com/rust-windowing/winit/blob/master/src/platform_impl/linux/x11/util/hint.rs#L53-L87
-        let hints_data: [u32; 5] = match decorations {
+        let mut hints_data: [u32; 5] = match decorations {
             WindowDecorations::Server => [1 << 1, 0, 1, 0, 0],
             WindowDecorations::Client => [1 << 1, 0, 0, 0, 0],
         };
+        // SparkCommander patch: Motif's functions, minimize left out: move and close, resize and maximize when resizable.
+        if !state.minimizable {
+            hints_data[0] |= 1;
+            hints_data[1] = 4 | 32 | if state.fixed_size { 0 } else { 2 | 16 };
+        }
 
         let success = check_reply(
             || "X11 ChangeProperty for _MOTIF_WM_HINTS failed.",
@@ -1963,6 +2028,13 @@ impl PlatformWindow for X11Window {
         }
 
         drop(state);
+        // SparkCommander patch: a window drawing its own frame names its shadow (GPUI Kit's 20 px, as
+        // `set_client_inset` does with its first frame) before it is mapped: a window manager that manages
+        // it before that frame (GNOME's, opened as a dialog closes) took the shadow for the frame, and
+        // grew the window by it once named.
+        if matches!(decorations, WindowDecorations::Client) {
+            self.set_client_inset(px(20.));
+        }
         let mut callbacks = self.0.callbacks.borrow_mut();
         if let Some(appearance_changed) = callbacks.appearance_changed.as_mut() {
             appearance_changed();

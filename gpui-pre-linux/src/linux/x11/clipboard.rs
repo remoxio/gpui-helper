@@ -1,3 +1,6 @@
+// Modified for SparkCommander (Apache-2.0, section 4b): files on the clipboard
+// as file managers put them there. Changes are marked "SparkCommander patch".
+
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0
@@ -48,6 +51,9 @@ use x11rb::{
 };
 
 use gpui::{ClipboardItem, Image, ImageFormat, hash};
+
+// SparkCommander patch: files on the clipboard.
+use crate::linux::clipboard_files::{GNOME_FILES, KDE_CUT, URI_LIST, file_bytes, files_item};
 use strum::IntoEnumIterator;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -78,7 +84,10 @@ x11rb::atom_manager! {
         TEXT_MIME_UNKNOWN: b"text/plain",
 
         // HTML: b"text/html",
-        // URI_LIST: b"text/uri-list",
+        // SparkCommander patch: files, as file managers put them.
+        URI_LIST: b"text/uri-list",
+        GNOME_FILES: b"x-special/gnome-copied-files",
+        KDE_CUT: b"application/x-kde-cutselection",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
         JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
@@ -992,6 +1001,41 @@ impl Clipboard {
             format: self.inner.atoms.UTF8_STRING,
         }];
         self.inner.write(data, selection, wait)
+    }
+
+    /// SparkCommander patch: the item's text, and its files as file managers read them.
+    pub(crate) fn set_files(
+        &self,
+        item: &ClipboardItem,
+        selection: ClipboardKind,
+        wait: WaitConfig,
+    ) -> Result<()> {
+        let atoms = &self.inner.atoms;
+        let mut data = vec![ClipboardData {
+            bytes: item.text().unwrap_or_default().into_bytes(),
+            format: atoms.UTF8_STRING,
+        }];
+        for (format, mime_type) in [
+            (atoms.URI_LIST, URI_LIST),
+            (atoms.GNOME_FILES, GNOME_FILES),
+            (atoms.KDE_CUT, KDE_CUT),
+        ] {
+            if let Some(bytes) = file_bytes(item, mime_type) {
+                data.push(ClipboardData { bytes, format });
+            }
+        }
+        self.inner.write(data, selection, wait)
+    }
+
+    /// SparkCommander patch: another program's files, as file managers offer them.
+    pub(crate) fn get_files(&self, selection: ClipboardKind) -> Option<ClipboardItem> {
+        let atoms = &self.inner.atoms;
+        let list = self.inner.read(&[atoms.URI_LIST], selection).ok()?;
+        let mark = |format| {
+            let data = self.inner.read(&[format], selection).ok()?;
+            (data.format == format).then_some(data.bytes)
+        };
+        files_item(&list.bytes, mark(atoms.KDE_CUT), mark(atoms.GNOME_FILES))
     }
 
     fn image_format_atom(&self, format: ImageFormat) -> Atom {

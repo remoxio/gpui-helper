@@ -1,3 +1,9 @@
+// Modified for SparkCommander (Apache-2.0, section 4b): files on the clipboard; dialog
+// windows not modal to GNOME Shell; COSMIC's child windows placed over their parent.
+// Changes are marked "SparkCommander patch".
+
+// SparkCommander patch: files on the clipboard.
+mod clipboard_files;
 mod dispatcher;
 mod display_connection;
 mod headless;
@@ -8,6 +14,9 @@ mod system_notifications;
 mod text_system;
 #[cfg(feature = "wayland")]
 mod wayland;
+// SparkCommander patch: a window's icon in several sizes.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod window_icon;
 #[cfg(feature = "x11")]
 mod x11;
 
@@ -49,4 +58,21 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
 /// display server. Set another initial mode with [`gpui::Application::with_windowing`].
 pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
+}
+
+/// SparkCommander patch: whether a dialog window is marked modal for the
+/// compositor. GNOME Shell attaches a modal one under its parent's title bar
+/// and darkens the parent to 70%, which GNOME's own apps' dialogs do not; the
+/// parent's input is blocked here all the same (`is_blocked`).
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(crate) fn modal_for_compositor() -> bool {
+    !std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').any(|desktop| desktop == "GNOME")
+}
+
+/// SparkCommander patch: COSMIC centres a new window over its parent only if it is a
+/// modal dialog, and leaves it where it first showed it: a child window (the viewer) is
+/// a modal dialog until shown, so it opens over its parent and does not block it.
+#[cfg(feature = "wayland")]
+pub(crate) fn placed_as_modal() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').any(|desktop| desktop == "COSMIC")
 }

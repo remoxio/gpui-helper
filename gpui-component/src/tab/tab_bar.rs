@@ -1,3 +1,6 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): the segmented
+// indicator uses the active tab colour. Changes are marked "SparkCommander patch".
+
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
@@ -257,7 +260,8 @@ impl TabBar {
                     div()
                         .w_full()
                         .h(inner_height)
-                        .bg(cx.theme().tokens.background)
+                        // SparkCommander patch: the theme's active tab colour, not the background.
+                        .bg(cx.theme().tokens.tab_active)
                         .rounded(inner_radius)
                         .shadow(raised_shadow()),
                 ),
@@ -365,10 +369,55 @@ impl RenderOnce for TabBar {
             Size::Large => px(16.),
             _ => px(12.),
         };
+        // SparkCommander patch: AppKit's window tab bar, see `MacControls`: a
+        // rounded track holding tabs of equal width.
+        let mac = match self.variant {
+            TabVariant::Tab if !cx.has_global::<crate::NativeControls>() => {
+                cx.try_global::<crate::MacControls>().copied()
+            }
+            _ => None,
+        };
+        // And `Underline` tabs as a tab view's: a segmented control, the
+        // selected segment in the accent.
+        // SparkCommander patch: GNOME's (AdwTabBar's), see `NativeControls::tab_pills`:
+        // tabs of equal width too, 4 px in from the bar's edges.
+        let gnome = match self.variant {
+            TabVariant::Tab => cx.try_global::<crate::NativeControls>().and_then(|native| native.tab_pills),
+            _ => None,
+        };
+        let shared = mac.is_some() || gnome.is_some();
+        // SparkCommander patch: GTK's notebook bar, see `ToolkitControls::tabs`: the theme's drawing.
+        let gtk = match self.variant {
+            TabVariant::Tab if mac.is_none() && !cx.has_global::<crate::NativeControls>() => {
+                cx.try_global::<crate::ToolkitControls>().and_then(|controls| controls.tabs.as_ref().map(|tabs| tabs.bar.clone()))
+            }
+            _ => None,
+        };
+        let mac_segments = match self.variant {
+            TabVariant::Underline if !cx.has_global::<crate::NativeControls>() => {
+                cx.try_global::<crate::MacControls>().copied()
+            }
+            _ => None,
+        };
         let (bg, paddings, gap): (Background, _, _) = match self.variant {
+            TabVariant::Underline if mac_segments.is_some() => {
+                let fill = mac_segments.map_or(cx.theme().transparent, |mac| mac.button);
+                (fill.into(), Edges::all(px(0.)), px(0.))
+            }
+            TabVariant::Tab if mac.is_some() => {
+                let track = mac.map_or(cx.theme().transparent, |mac| mac.tab_track);
+                (track.into(), Edges::all(px(2.)), px(0.))
+            }
             TabVariant::Tab => {
-                let padding = Edges::all(px(0.));
-                (cx.theme().tokens.tab_bar.into(), padding, px(0.))
+                let padding = Edges::all(px(if gnome.is_some() { 4. } else { 0. }));
+                // SparkCommander patch: WinUI's TabView, its strip darker than the selected tab.
+                let fluent = cx.try_global::<crate::NativeControls>().filter(|native| native.card.is_some());
+                let fill: Background = match fluent.and_then(|native| native.command_bar) {
+                    Some(fill) => fill.into(),
+                    None if gtk.is_some() => cx.theme().transparent.into(),
+                    None => cx.theme().tokens.tab_bar.into(),
+                };
+                (fill, padding, px(0.))
             }
             TabVariant::Outline => {
                 let padding = Edges::all(px(0.));
@@ -408,7 +457,7 @@ impl RenderOnce for TabBar {
         let has_indicator = matches!(
             self.variant,
             TabVariant::Segmented | TabVariant::Pill | TabVariant::Underline
-        );
+        ) && mac_segments.is_none();
         let num_tabs = self.children.len();
 
         // Bounds tracking for tab indicator animation.
@@ -450,7 +499,10 @@ impl RenderOnce for TabBar {
         reveal.advance(window, cx);
 
         let padding_x = paddings.left;
-        let indicator = self.render_indicator(&bounds_rc, window, cx);
+        let indicator = match mac_segments {
+            Some(_) => None,
+            None => self.render_indicator(&bounds_rc, window, cx),
+        };
         let indicator_epoch = indicator.as_ref().map(|(_, epoch)| *epoch).unwrap_or(0);
         let mut indicator_element = indicator.map(|(el, _)| el);
         let indicator_ready = indicator_element.is_some();
@@ -466,6 +518,7 @@ impl RenderOnce for TabBar {
         for (ix, child) in self.children.into_iter().enumerate() {
             item_metas.push((child.label.clone(), child.icon.clone(), child.disabled));
             let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
+            let child = if shared { child.flex_1() } else { child };
             let mut tab = child
                 .ix(ix)
                 .tab_bar_prefix(tab_bar_prefix)
@@ -510,6 +563,8 @@ impl RenderOnce for TabBar {
                 // only logical tabs occupy those indices.
                 div()
                     .flex_shrink_0()
+                    // SparkCommander patch: macOS's tabs, a share of the bar however long their label.
+                    .when(shared, |this| this.min_w(super::tab::MAC_TAB_MIN))
                     .map(|mut this| {
                         this.style().flex_grow = flex_grow;
                         this.style().flex_basis = flex_basis;
@@ -539,8 +594,10 @@ impl RenderOnce for TabBar {
             .items_center()
             .bg(bg)
             .text_color(cx.theme().tab_foreground)
+            .when_some(gtk.clone(), |this, bar| this.child(crate::toolkit::stretched(bar).absolute().inset_0()))
             .when(
-                self.variant == TabVariant::Underline || self.variant == TabVariant::Tab,
+                (self.variant == TabVariant::Underline && mac_segments.is_none())
+                    || (self.variant == TabVariant::Tab && mac.is_none() && gtk.is_none()),
                 |this| {
                     this.child(
                         div()
@@ -555,6 +612,8 @@ impl RenderOnce for TabBar {
                 },
             )
             .rounded(self.variant.tab_bar_radius(self.size, cx))
+            .when(mac.is_some(), |this| this.rounded(px(14.)).m(px(4.)))
+            .when(mac_segments.is_some(), |this| this.rounded(px(6.)))
             .paddings(paddings)
             .refine_style(&self.style)
             .when_some(self.prefix, |this, prefix| this.child(prefix))

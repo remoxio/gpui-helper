@@ -1,3 +1,6 @@
+// Modified for SparkCommander (Apache-2.0, section 4b): files on the clipboard
+// as file managers put them there. Changes are marked "SparkCommander patch".
+
 use std::{
     fs::File,
     io::{ErrorKind, Write},
@@ -10,6 +13,7 @@ use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
+use crate::linux::clipboard_files::{GNOME_FILES, KDE_CUT, URI_LIST, file_bytes, files_item};
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 
@@ -95,6 +99,20 @@ impl<T: ReceiveData> DataOffer<T> {
         }
     }
 
+    /// SparkCommander patch: another program's files, as file managers offer them.
+    fn read_files(&self, connection: &Connection) -> Option<ClipboardItem> {
+        if !self.has_mime_type(URI_LIST) {
+            return None;
+        }
+        let list = self.read_bytes(connection, URI_LIST)?;
+        let mark = |mime_type| {
+            self.has_mime_type(mime_type)
+                .then(|| self.read_bytes(connection, mime_type))
+                .flatten()
+        };
+        files_item(&list, mark(KDE_CUT), mark(GNOME_FILES))
+    }
+
     fn read_text(&self, connection: &Connection) -> Option<ClipboardItem> {
         let mime_type = self.mime_types.iter().find(|&mime_type| {
             ALLOWED_TEXT_MIME_TYPES
@@ -174,7 +192,11 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        // SparkCommander patch: files as file managers read them.
+        if let Some(bytes) = self.contents.as_ref().and_then(|c| file_bytes(c, &mime_type)) {
+            return self.send_bytes(fd, bytes);
+        }
         if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }
@@ -200,8 +222,10 @@ impl Clipboard {
             return self.contents.clone();
         }
 
+        // SparkCommander patch: files before their text.
         let item = offer
-            .read_text(&self.connection)
+            .read_files(&self.connection)
+            .or_else(|| offer.read_text(&self.connection))
             .or_else(|| offer.read_image(&self.connection))?;
 
         self.cached_read = Some(item.clone());

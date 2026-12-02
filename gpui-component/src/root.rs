@@ -1,3 +1,7 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): notifications paint
+// above dialogs; a `Veil` over the windows the app names. Changes are marked
+// "SparkCommander patch".
+
 use crate::{
     ActiveTheme, ElementExt, Placement,
     dialog::{ANIMATION_DURATION, Dialog},
@@ -11,11 +15,21 @@ use crate::{
 };
 use gpui::{
     App, AppContext, Context, DefiniteLength, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement as _, Render, RenderOnce, Styled, WeakFocusHandle, Window, div,
-    prelude::FluentBuilder as _,
+    IntoElement, ParentElement as _, Render, RenderOnce, Styled, WeakFocusHandle, Window, deferred,
+    div, prelude::FluentBuilder as _,
 };
 use gpui_base::{TextSelection, TextSelectionScopeId};
 use std::{any::TypeId, rc::Rc};
+
+/// SparkCommander patch: windows drawn under black at `opacity`, over all their
+/// content (GNOME's alert dialogs dim the window they ask over); the app keeps it.
+#[derive(Default)]
+pub struct Veil {
+    pub windows: Vec<gpui::AnyWindowHandle>,
+    pub opacity: f32,
+}
+
+impl gpui::Global for Veil {}
 
 pub(crate) fn init(cx: &mut App) {
     gpui_base::Root::register_plugin::<WindowState>(cx, WindowState::new);
@@ -32,6 +46,9 @@ pub(crate) struct WindowState {
     touch_selection_overlay: Entity<WindowTouchSelectionOverlay>,
     sheet_size: Option<DefiniteLength>,
     pending_focus_restore: Option<WeakFocusHandle>,
+    // SparkCommander patch: the window lets the desktop through where its
+    // content paints nothing, so the root paints no background.
+    pub(crate) see_through: bool,
 }
 
 #[derive(Clone)]
@@ -82,6 +99,7 @@ impl WindowState {
             touch_selection_overlay: cx.new(|cx| WindowTouchSelectionOverlay::new(window, cx)),
             sheet_size: None,
             pending_focus_restore: None,
+            see_through: false,
         }
     }
 
@@ -441,14 +459,27 @@ impl gpui_base::RootPlugin for WindowState {
         TextSelection::activate_scope(self.active_text_selection_scope(), window, cx);
     }
 
-    fn style(&self, surface: &mut gpui::Stateful<gpui::Div>, _window: &mut Window, cx: &mut App) {
+    fn style(&self, surface: &mut gpui::Stateful<gpui::Div>, window: &mut Window, cx: &mut App) {
         use gpui::Refineable as _;
-        surface.style().refine(
-            &gpui::StyleRefinement::default()
-                .font_family(cx.theme().font_family.clone())
-                .bg(cx.theme().tokens.background)
-                .text_color(cx.theme().foreground),
-        );
+        // SparkCommander patch: rounded as the frame, see `WindowCornerRadius`.
+        let (top_left, top_right) = crate::top_corners(window, cx);
+        let (bottom_left, bottom_right) = crate::bottom_corners(window, cx);
+        let style = gpui::StyleRefinement::default()
+            .font_family(cx.theme().font_family.clone())
+            .text_color(cx.theme().foreground)
+            .rounded_tl(top_left)
+            .rounded_tr(top_right)
+            .rounded_bl(bottom_left)
+            .rounded_br(bottom_right);
+        // SparkCommander patch: the theme's fallback families, see `Theme::font_fallbacks`.
+        let mut style = style;
+        style.text.font_fallbacks = cx.theme().font_fallbacks.clone();
+        // SparkCommander patch: see `see_through`.
+        let style = match self.see_through {
+            true => style,
+            false => style.bg(cx.theme().tokens.background),
+        };
+        surface.style().refine(&style);
     }
 
     fn decorate(
@@ -487,12 +518,33 @@ struct WindowStateLayers {
 impl RenderOnce for WindowStateLayers {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let root = self.root;
+        // SparkCommander patch: see `Veil`; rounded as the frame.
+        let veil = cx.try_global::<Veil>().filter(|veil| veil.windows.contains(&window.window_handle())).map(|veil| {
+            let (top_left, top_right) = crate::top_corners(window, cx);
+            let (bottom_left, bottom_right) = crate::bottom_corners(window, cx);
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_tl(top_left)
+                .rounded_tr(top_right)
+                .rounded_bl(bottom_left)
+                .rounded_br(bottom_right)
+                .bg(gpui::hsla(0., 0., 0., veil.opacity))
+                .occlude()
+        });
         div()
             .absolute()
             .inset_0()
             .debug_selector(|| "root-layers".to_string())
+            .children(veil)
             .children(WindowState::sheet_layer(root.clone(), window, cx))
             .children(WindowState::dialog_layer(&root, window, cx))
-            .children(WindowState::notification_layer(&root, cx))
+            // SparkCommander patch: dialogs paint deferred (priority 10 + layer), so
+            // notifications must too, or every open dialog hides them. 90 keeps
+            // them under popups (100) and tooltips (200).
+            .children(
+                WindowState::notification_layer(&root, cx)
+                    .map(|layer| deferred(layer).with_priority(90)),
+            )
     }
 }

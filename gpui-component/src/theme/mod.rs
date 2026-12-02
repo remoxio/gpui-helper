@@ -142,6 +142,27 @@ fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
         })
 }
 
+/// SparkCommander patch: a scrollbar's width, its thumb's in every state, and
+/// the thumb's inset from the track's edges (AppKit's legacy scroller: 17, 11, 3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollbarSize {
+    pub track: Pixels,
+    pub thumb: Pixels,
+    pub inset: Pixels,
+}
+
+/// SparkCommander patch: a scrollbar's colours and corners as the desktop draws
+/// them (GTK's): the track's fill and the line on the view's side; the
+/// thumb's fill normal, hovered and dragged, its outline and corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollbarLook {
+    pub track: Hsla,
+    pub line: Option<Hsla>,
+    pub thumb: [Hsla; 3],
+    pub outline: Option<Hsla>,
+    pub radius: Pixels,
+}
+
 /// The global theme configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Theme {
@@ -181,6 +202,10 @@ pub struct Theme {
     pub mono_font_family: SharedString,
     /// The monospace font size for the application, default is 13px.
     pub mono_font_size: Pixels,
+    /// SparkCommander patch: the families tried, in order, for characters the
+    /// fonts lack (Hangul, CJK, Thai…), given to every window by `Root`.
+    #[serde(skip)]
+    pub font_fallbacks: Option<gpui::FontFallbacks>,
     /// Radius for the general elements.
     pub radius: Pixels,
     /// Radius for the large elements, e.g.: Dialog, Notification border radius.
@@ -199,6 +224,12 @@ pub struct Theme {
     /// Show the scrollbar mode, default: Scrolling
     #[serde(alias = "scrollbar_show")]
     pub scrollbar_mode: ScrollbarMode,
+    /// SparkCommander patch: the scrollbar's size as the desktop draws it; none: GPUI Kit's.
+    #[serde(skip)]
+    pub scrollbar_size: Option<ScrollbarSize>,
+    /// SparkCommander patch: the scrollbar's colours as the desktop draws them; none: the theme's.
+    #[serde(skip)]
+    pub scrollbar_look: Option<ScrollbarLook>,
     /// The notification setting.
     #[serde(skip)]
     pub notification: NotificationSettings,
@@ -401,6 +432,10 @@ impl Theme {
     /// This theme projected onto the Base layer, which owns the scrollbar and
     /// resize handles and reads the semantic tokens.
     fn base_theme(&self) -> gpui_base::Theme {
+        let look = self.scrollbar_look;
+        let track = look.map_or(self.scrollbar, |look| look.track);
+        let thumb = |state: usize, token: gpui::Background| -> gpui::Background { look.map_or(token, |look| look.thumb[state].into()) };
+        let radius = look.map_or(self.radius, |look| look.radius);
         gpui_base::Theme {
             appearance: if self.mode.is_dark() {
                 gpui_base::ThemeAppearance::Dark
@@ -413,13 +448,20 @@ impl Theme {
                 .with_motion(scrollbar_motion(self.scrollbar_mode))
                 .with_styles(
                     gpui_base::ScrollbarStyles::default()
-                        .track(|style| style.bg(self.scrollbar))
-                        .track_hover(|style| style.bg(self.scrollbar))
-                        .track_active(|style| style.bg(self.scrollbar).border_color(self.border))
+                        .track(|style| {
+                            style
+                                .bg(track)
+                                .when_some(self.scrollbar_size, |style, size| style.width(size.track))
+                                .when_some(look.and_then(|look| look.line), |style, line| style.border_color(line))
+                        })
+                        .track_hover(|style| style.bg(track))
+                        .track_active(|style| style.bg(track))
                         .thumb(|style| {
                             style
-                                .bg(self.tokens.scrollbar_thumb)
-                                .radius(self.radius)
+                                .bg(thumb(0, self.tokens.scrollbar_thumb.into()))
+                                .radius(radius)
+                                .when_some(look.and_then(|look| look.outline), |style, outline| style.border_color(outline))
+                                .when_some(self.scrollbar_size, |style, size| style.width(size.thumb).inset(size.inset))
                                 .when(gpui_base::is_mobile(), |style| {
                                     style
                                         .width(MOBILE_SCROLLBAR_THUMB_WIDTH)
@@ -429,8 +471,9 @@ impl Theme {
                         })
                         .thumb_hover(|style| {
                             style
-                                .bg(self.tokens.scrollbar_thumb_hover)
-                                .radius(self.radius)
+                                .bg(thumb(1, self.tokens.scrollbar_thumb_hover.into()))
+                                .radius(radius)
+                                .when_some(self.scrollbar_size, |style, size| style.width(size.thumb).inset(size.inset))
                                 .when(gpui_base::is_mobile(), |style| {
                                     style
                                         .width(SCROLLBAR_THUMB_HOVER_WIDTH)
@@ -439,8 +482,9 @@ impl Theme {
                         })
                         .thumb_active(|style| {
                             style
-                                .bg(self.tokens.scrollbar_thumb_hover)
-                                .radius(self.radius)
+                                .bg(thumb(2, self.tokens.scrollbar_thumb_hover.into()))
+                                .radius(radius)
+                                .when_some(self.scrollbar_size, |style, size| style.width(size.thumb).inset(size.inset))
                                 .when(gpui_base::is_mobile(), |style| {
                                     style
                                         .width(SCROLLBAR_THUMB_ACTIVE_WIDTH)
@@ -771,11 +815,14 @@ impl From<&ThemeColor> for Theme {
             font_size: px(16.),
             mono_font_family: mono_font::default_mono_font_family(),
             mono_font_size: px(13.),
+            font_fallbacks: None,
             radius: px(6.),
             radius_lg: px(8.),
             shadow: true,
             focus_ring: true,
             scrollbar_mode: ScrollbarMode::default(),
+            scrollbar_size: None,
+            scrollbar_look: None,
             notification: NotificationSettings::default(),
             list: ListSettings::default(),
             colors: *colors,

@@ -1,3 +1,6 @@
+// Modified for SparkCommander (Apache-2.0, section 4b): files on the clipboard
+// as file managers put them there. Changes are marked "SparkCommander patch".
+
 use anyhow::{Context as _, anyhow};
 use ashpd::WindowIdentifier;
 use calloop::{
@@ -1838,13 +1841,20 @@ impl X11Client {
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
         let mut state = self.0.borrow_mut();
-        state
-            .clipboard
-            .set_text(
+        // SparkCommander patch: files are offered as file managers read them too.
+        let written = match crate::linux::clipboard_files::files_of(&item) {
+            Some(_) => state.clipboard.set_files(
+                &item,
+                clipboard::ClipboardKind::Clipboard,
+                clipboard::WaitConfig::None,
+            ),
+            None => state.clipboard.set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
                 clipboard::ClipboardKind::Clipboard,
                 clipboard::WaitConfig::None,
-            )
+            ),
+        };
+        written
             .context("X11: Failed to write to clipboard (clipboard)")
             .log_with_level(log::Level::Debug);
         state.clipboard_item.replace(item);
@@ -1868,6 +1878,10 @@ impl X11Client {
             .is_owner(clipboard::ClipboardKind::Clipboard)
         {
             return state.clipboard_item.clone();
+        }
+        // SparkCommander patch: another program's files before their text.
+        if let Some(files) = state.clipboard.get_files(clipboard::ClipboardKind::Clipboard) {
+            return Some(files);
         }
         state
             .clipboard

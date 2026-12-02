@@ -29,6 +29,8 @@ use wayland_protocols::{
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
 };
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+// SparkCommander patch: see `background_effect`.
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
@@ -109,6 +111,8 @@ pub struct WaylandWindowState {
     app_id: Option<String>,
     appearance: WindowAppearance,
     blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+    // SparkCommander patch: the blur of ext-background-effect-v1.
+    background_effect: Option<ExtBackgroundEffectSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
@@ -140,6 +144,11 @@ pub struct WaylandWindowState {
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    /// SparkCommander patch: not resizable: as small and as large as it is, so the
+    /// compositor offers no maximize; kept so as the app resizes it.
+    fixed_size: bool,
+    /// SparkCommander patch: a dialog: its own title bar offers no minimize, as GTK's dialogs.
+    dialog_kind: bool,
 }
 
 pub enum WaylandSurfaceState {
@@ -263,11 +272,16 @@ impl WaylandSurfaceState {
         if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
             toplevel.set_parent(xdg_parent.as_ref());
         }
+        // SparkCommander patch: see `placed_as_modal`.
+        let placing = params.kind == WindowKind::Floating && xdg_parent.is_some() && crate::linux::placed_as_modal();
 
         let dialog = if params.kind == WindowKind::Dialog {
             let dialog = globals.dialog.as_ref().map(|dialog| {
                 let xdg_dialog = dialog.get_xdg_dialog(&toplevel, &globals.qh, ());
-                xdg_dialog.set_modal();
+                // SparkCommander patch: not modal for GNOME Shell, see `modal_for_compositor`.
+                if crate::linux::modal_for_compositor() {
+                    xdg_dialog.set_modal();
+                }
                 xdg_dialog
             });
 
@@ -276,6 +290,12 @@ impl WaylandSurfaceState {
             }
 
             dialog
+        } else if placing {
+            globals.dialog.as_ref().map(|dialog| {
+                let xdg_dialog = dialog.get_xdg_dialog(&toplevel, &globals.qh, ());
+                xdg_dialog.set_modal();
+                xdg_dialog
+            })
         } else {
             None
         };
@@ -297,6 +317,7 @@ impl WaylandSurfaceState {
             toplevel,
             decoration,
             dialog,
+            placing,
         }))
     }
 }
@@ -306,6 +327,8 @@ pub struct WaylandXdgSurfaceState {
     toplevel: xdg_toplevel::XdgToplevel,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     dialog: Option<XdgDialogV1>,
+    /// SparkCommander patch: modal until first shown, see `placed_as_modal`.
+    placing: bool,
 }
 
 pub struct WaylandLayerSurfaceState {
@@ -515,6 +538,7 @@ impl WaylandSurfaceState {
                 toplevel,
                 decoration: _decoration,
                 dialog,
+                placing: _,
             }) => {
                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                 if let Some(dialog) = dialog {
@@ -596,12 +620,23 @@ impl WaylandWindowState {
                 xdg_state.toplevel.set_app_id(app_id.clone());
             }
 
+            // SparkCommander patch: see `set_toplevel_icon`.
+            if let Some(icon) = options.icon.as_ref() {
+                set_toplevel_icon(&globals, &xdg_state.toplevel, icon.width(), icon.height(), icon.as_raw());
+            }
+
             // Set max window size based on the GPU's maximum texture dimension.
             // This prevents the window from being resized larger than what the GPU can render.
             let max_texture_size = renderer.max_texture_size() as i32;
-            xdg_state
-                .toplevel
-                .set_max_size(max_texture_size, max_texture_size);
+            // SparkCommander patch: see `fixed_size`.
+            match options.is_resizable {
+                true => xdg_state.toplevel.set_max_size(max_texture_size, max_texture_size),
+                false => {
+                    let size = options.bounds.size.map(|side| f32::from(side) as i32);
+                    xdg_state.toplevel.set_min_size(size.width, size.height);
+                    xdg_state.toplevel.set_max_size(size.width, size.height);
+                }
+            }
         }
 
         Ok(Self {
@@ -611,6 +646,7 @@ impl WaylandWindowState {
             surface,
             app_id: options.app_id,
             blur: None,
+            background_effect: None,
             viewport,
             globals,
             outputs: HashMap::default(),
@@ -640,6 +676,8 @@ impl WaylandWindowState {
             window_controls: WindowControls::default(),
             client_inset: None,
             accesskit_adapter: None,
+            fixed_size: !options.is_resizable,
+            dialog_kind: options.kind == WindowKind::Dialog,
         })
     }
 
@@ -785,6 +823,10 @@ impl Drop for WaylandWindow {
         // Destroy blur first, this has no dependencies.
         if let Some(blur) = &state.blur {
             blur.release();
+        }
+        // SparkCommander patch.
+        if let Some(effect) = &state.background_effect {
+            effect.destroy();
         }
 
         // Decorations must be destroyed before the xdg state.
@@ -1010,6 +1052,14 @@ impl WaylandWindowStatePtr {
         // Another wl_surface commit may have carried this callback while a retry
         // timer owned the render-loop wakeup.
         self.state.borrow_mut().pending_frame_callback = None;
+        // SparkCommander patch: shown, so placed: no longer modal, see `placed_as_modal`.
+        if let WaylandSurfaceState::Xdg(xdg) = &mut self.state.borrow_mut().surface_state {
+            if std::mem::take(&mut xdg.placing) {
+                if let Some(dialog) = &xdg.dialog {
+                    dialog.unset_modal();
+                }
+            }
+        }
         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
             self.frame(signal_at, FrameRequestSource::NativeCallback);
         }
@@ -1518,6 +1568,8 @@ impl WaylandWindowStatePtr {
             if let Some(scale) = scale {
                 state.scale = scale;
             }
+            // SparkCommander patch: see `update_background_effect`.
+            update_background_effect(&mut state);
             let device_bounds = state.bounds.to_device_pixels(state.scale);
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(device_bounds.size);
@@ -1789,6 +1841,14 @@ impl PlatformWindow for WaylandWindow {
             window_geometry.size.width,
             window_geometry.size.height,
         );
+        // SparkCommander patch: see `fixed_size`.
+        if state.fixed_size
+            && let WaylandSurfaceState::Xdg(xdg_state) = &state.surface_state
+        {
+            let size = window_geometry.size;
+            xdg_state.toplevel.set_min_size(size.width, size.height);
+            xdg_state.toplevel.set_max_size(size.width, size.height);
+        }
 
         state
             .globals
@@ -2195,7 +2255,12 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn window_controls(&self) -> WindowControls {
-        self.borrow().window_controls
+        let state = self.borrow();
+        let mut controls = state.window_controls;
+        // SparkCommander patch: see `fixed_size` and `dialog_kind`.
+        controls.maximize &= !state.fixed_size;
+        controls.minimize &= !state.dialog_kind;
+        controls
     }
 
     fn set_client_inset(&self, inset: Pixels) {
@@ -2335,6 +2400,34 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
         }
     }
 
+    update_background_effect(&mut state);
+    region.destroy();
+}
+
+// SparkCommander patch: KWin 6.8 blurs only through ext-background-effect-v1,
+// which blurs no more than the region given: the window inside its shadow, so
+// it is given again on every resize.
+fn update_background_effect(state: &mut WaylandWindowState) {
+    let manager = state.globals.background_effect.clone();
+    let (None, Some(manager)) = (&state.globals.blur_manager, manager) else {
+        return;
+    };
+    let blurred = state.background_appearance == WindowBackgroundAppearance::Blurred;
+    if blurred && state.background_effect.is_none() {
+        let qh = state.globals.qh.clone();
+        state.background_effect = Some(manager.get_background_effect(&state.surface, &qh, ()));
+    }
+    let Some(effect) = &state.background_effect else {
+        return;
+    };
+    if !blurred {
+        return effect.set_blur_region(None);
+    }
+    let inset = f32::from(state.inset()) as i32;
+    let size = state.bounds.size.map(|length| f32::from(length) as i32);
+    let region = state.globals.compositor.create_region(&state.globals.qh, ());
+    region.add(inset, inset, size.width - 2 * inset, size.height - 2 * inset);
+    effect.set_blur_region(Some(&region));
     region.destroy();
 }
 
@@ -2413,4 +2506,54 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+// SparkCommander patch: the window's icon from its pixels (xdg-toplevel-icon-v1,
+// KWin), as X11's `_NET_WM_ICON`: it needs no installed desktop file.
+fn set_toplevel_icon(globals: &Globals, toplevel: &xdg_toplevel::XdgToplevel, width: u32, height: u32, rgba: &[u8]) {
+    use std::io::Write;
+    use std::os::fd::{AsFd, FromRawFd};
+    use wayland_client::protocol::wl_shm;
+
+    let Some(manager) = &globals.toplevel_icon else {
+        return;
+    };
+    if width == 0 || width != height || rgba.len() != (width * width * 4) as usize {
+        return;
+    }
+    let qh = &globals.qh;
+    let icon = manager.create_icon(qh, ());
+    let mut made = Vec::new();
+    // Every size, so the compositor picks one near what it shows.
+    for (side, rgba) in crate::linux::window_icon::sizes(rgba, width) {
+        // wl_shm's ARGB8888: premultiplied, in memory B, G, R, A.
+        let pixels: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|px| {
+                let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
+                let times = |c: u8| (c as u32 * a as u32 / 255) as u8;
+                [times(b), times(g), times(r), a]
+            })
+            .collect();
+        let fd = unsafe { libc::memfd_create(c"gpui-icon".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            continue;
+        }
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        if file.write_all(&pixels).is_err() {
+            continue;
+        }
+        let pool = globals.shm.create_pool(file.as_fd(), pixels.len() as i32, qh, ());
+        let side = side as i32;
+        let buffer = pool.create_buffer(0, side, side, side * 4, wl_shm::Format::Argb8888, qh, ());
+        icon.add_buffer(&buffer, 1);
+        made.push((buffer, pool));
+    }
+    manager.set_icon(toplevel, Some(&icon));
+    // The toplevel keeps its icon; the buffers go after the icon.
+    icon.destroy();
+    for (buffer, pool) in made {
+        buffer.destroy();
+        pool.destroy();
+    }
 }

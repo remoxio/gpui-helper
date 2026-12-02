@@ -1,3 +1,8 @@
+// Modified for SparkCommander (Apache-2.0, section 4b): the window's buttons
+// are those the desktop's layout names, and may be the icon theme's pictures
+// in round buttons, as GTK draws them, in the desktop's tint (`WindowButtonTint`). Changes are
+// marked "SparkCommander patch".
+
 use std::rc::Rc;
 
 use crate::{
@@ -6,9 +11,9 @@ use crate::{
 use gpui::{
     AnyElement, App, Background, ClickEvent, Context, Decorations, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Rgba,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions, Window,
-    WindowControlArea, WindowOptions, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions,
+    Window, WindowControlArea, WindowOptions, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, svg,
 };
 use gpui_base::TestSupportExt as _;
 use smallvec::SmallVec;
@@ -104,6 +109,30 @@ impl TitleBar {
     }
 }
 
+/// SparkCommander patch: the window buttons' pictures (minimize, maximize,
+/// restore, close), SVG files drawn as GTK does, in round buttons.
+pub struct WindowButtonPictures(pub [SharedString; 4]);
+
+impl gpui::Global for WindowButtonPictures {}
+
+/// SparkCommander patch: the pictures' fill, as libadwaita draws it (the app reads
+/// its stylesheet): a share of the text's colour normal, hovered and pressed, the
+/// corners' radius (none: round), the padding round the 16 px picture.
+#[derive(Clone, Copy)]
+pub struct WindowButtonLook {
+    pub fill: [f32; 3],
+    pub radius: Option<Pixels>,
+    pub padding: Pixels,
+}
+
+impl gpui::Global for WindowButtonLook {}
+
+/// SparkCommander patch: the pictures' colour where the desktop's is not the text's (COSMIC's accent).
+#[derive(Clone, Copy)]
+pub struct WindowButtonTint(pub Hsla);
+
+impl gpui::Global for WindowButtonTint {}
+
 // The Windows control buttons have a fixed width of 35px.
 //
 // We don't need implementation the click event for the control buttons.
@@ -151,6 +180,16 @@ impl ControlIcon {
             Self::Maximize => IconName::WindowMaximize,
             Self::Close { .. } => IconName::WindowClose,
         }
+    }
+
+    fn picture(&self, cx: &App) -> Option<SharedString> {
+        let at = match self {
+            Self::Minimize => 0,
+            Self::Maximize => 1,
+            Self::Restore => 2,
+            Self::Close { .. } => 3,
+        };
+        cx.try_global::<WindowButtonPictures>().map(|pictures| pictures.0[at].clone())
     }
 
     fn window_control_area(&self) -> WindowControlArea {
@@ -201,6 +240,9 @@ impl RenderOnce for ControlIcon {
         let hover_bg = self.hover_bg(cx);
         let active_bg = self.active_bg(cx);
         let icon = self.clone();
+        let picture = self.picture(cx);
+        let look = cx.try_global::<WindowButtonLook>().copied().filter(|_| picture.is_some());
+        let fg = cx.try_global::<WindowButtonTint>().filter(|_| picture.is_some()).map_or(cx.theme().foreground, |tint| tint.0);
         let on_close_window = match &self {
             ControlIcon::Close { on_close_window } => on_close_window.clone(),
             _ => None,
@@ -210,15 +252,27 @@ impl RenderOnce for ControlIcon {
             .id(self.id())
             .test_support()
             .flex()
-            .w(TITLE_BAR_HEIGHT)
-            .h_full()
             .flex_shrink_0()
             .justify_center()
             .content_center()
             .items_center()
-            .text_color(cx.theme().foreground)
-            .hover(|style| style.bg(hover_bg).text_color(hover_fg))
-            .active(|style| style.bg(active_bg).text_color(hover_fg))
+            .text_color(fg)
+            .map(|this| match picture.is_some() {
+                // SparkCommander patch: libadwaita's, the fill on the picture (`WindowButtonLook`).
+                true if look.is_some() => this.size(px(24.)).mx(px(5.)).group("window-button"),
+                // SparkCommander patch: GTK's, a round button shaded under the pointer.
+                true => this
+                    .size(px(24.))
+                    .mx(px(5.))
+                    .rounded_full()
+                    .hover(|style| style.bg(fg.opacity(0.1)))
+                    .active(|style| style.bg(fg.opacity(0.2))),
+                false => this
+                    .w(TITLE_BAR_HEIGHT)
+                    .h_full()
+                    .hover(|style| style.bg(hover_bg).text_color(hover_fg))
+                    .active(|style| style.bg(active_bg).text_color(hover_fg)),
+            })
             .when(is_windows, |this| {
                 this.window_control_area(self.window_control_area())
             })
@@ -242,7 +296,30 @@ impl RenderOnce for ControlIcon {
                     }
                 })
             })
-            .child(Icon::new(self.icon()).small())
+            .map(|this| match (picture, look) {
+                (Some(path), Some(look)) => {
+                    let [normal, hover, pressed] = look.fill;
+                    let fill = div()
+                        .id("fill")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(look.padding)
+                        .map(|fill| match look.radius {
+                            Some(radius) => fill.rounded(radius),
+                            None => fill.rounded_full(),
+                        })
+                        .bg(fg.opacity(normal))
+                        .group_hover("window-button", |style| style.bg(fg.opacity(hover)))
+                        .group_active("window-button", |style| style.bg(fg.opacity(pressed)))
+                        // SparkCommander patch: GTK's 16 px picture, whatever the font's size (rem follows it).
+                        .child(svg().external_path(path).size(px(16.)).text_color(fg));
+                    this.child(fill)
+                }
+                (Some(path), None) => this.child(svg().external_path(path).size(px(16.)).text_color(fg)),
+                (None, _) => this.child(Icon::new(self.icon()).small()),
+            })
     }
 }
 
@@ -252,7 +329,7 @@ struct WindowControls {
 }
 
 impl RenderOnce for WindowControls {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
             return div().id("window-controls").test_support();
         }
@@ -274,7 +351,14 @@ impl RenderOnce for WindowControls {
         // The window manager declares which controls it can honor; a tiling
         // compositor may support neither minimize nor maximize. Close is
         // always ours to offer.
-        let supported = window.window_controls();
+        let mut supported = window.window_controls();
+        // SparkCommander patch: only the buttons the desktop's layout names (GNOME's default: close alone).
+        // shortcut: they stay on the right where the layout puts them left; follow its sides when asked.
+        if let Some(layout) = cx.button_layout() {
+            let named = |button| layout.left.iter().chain(&layout.right).any(|named| *named == Some(button));
+            supported.minimize &= named(gpui::WindowButton::Minimize);
+            supported.maximize &= named(gpui::WindowButton::Maximize);
+        }
 
         h_flex()
             .id("window-controls")

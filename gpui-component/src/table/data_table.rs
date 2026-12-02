@@ -1,5 +1,10 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): optional lines
+// between columns; shift and an arrow extends a range of cells; no focus
+// ring. Changes are marked "SparkCommander patch".
+
+// SparkCommander patch: no focus ring, so no `ThemeStyled`.
 use crate::{
-    ActiveTheme, Sizable, Size, ThemeStyled as _,
+    ActiveTheme, Sizable, Size,
     actions::{
         Cancel, SelectDown, SelectFirst, SelectLast, SelectNextColumn, SelectPageDown,
         SelectPageUp, SelectPrevColumn, SelectUp,
@@ -8,9 +13,12 @@ use crate::{
 };
 use gpui::{
     App, Edges, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-    Pixels, RenderOnce, Styled, Window, div, prelude::FluentBuilder,
+    Pixels, RenderOnce, Styled, Window, actions, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
+
+// SparkCommander patch.
+actions!(table, [ExtendUp, ExtendDown, ExtendLeft, ExtendRight]);
 
 const CONTEXT: &'static str = "DataTable";
 pub(super) fn init(cx: &mut App) {
@@ -26,6 +34,10 @@ pub(super) fn init(cx: &mut App) {
         KeyBinding::new("pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("tab", SelectNextColumn, Some(CONTEXT)),
         KeyBinding::new("shift-tab", SelectPrevColumn, Some(CONTEXT)),
+        KeyBinding::new("shift-up", ExtendUp, Some(CONTEXT)),
+        KeyBinding::new("shift-down", ExtendDown, Some(CONTEXT)),
+        KeyBinding::new("shift-left", ExtendLeft, Some(CONTEXT)),
+        KeyBinding::new("shift-right", ExtendRight, Some(CONTEXT)),
     ]);
 }
 
@@ -39,6 +51,8 @@ pub(super) struct TableOptions {
     pub(super) size: Size,
     /// Height of each header row. `None` uses [`Size::table_row_height`].
     pub(super) header_row_height: Option<Pixels>,
+    /// SparkCommander patch: lines between columns.
+    pub(super) column_lines: bool,
 }
 
 impl Default for TableOptions {
@@ -49,6 +63,7 @@ impl Default for TableOptions {
             bordered: true,
             size: Size::default(),
             header_row_height: None,
+            column_lines: false,
         }
     }
 }
@@ -120,6 +135,12 @@ where
         self
     }
 
+    /// SparkCommander patch: draw a line between columns, default to false.
+    pub fn column_lines(mut self, column_lines: bool) -> Self {
+        self.options.column_lines = column_lines;
+        self
+    }
+
     /// Set the height of each header row.
     ///
     /// Column-group rows use the same height, so the whole header is this
@@ -178,18 +199,18 @@ where
             .on_action(window.listener_for(&self.state, TableState::action_select_last_column))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_up))
             .on_action(window.listener_for(&self.state, TableState::action_select_page_down))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_up))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_down))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_left))
+            .on_action(window.listener_for(&self.state, TableState::action_extend_right))
             .bg(cx.theme().tokens.table)
             .when(bordered, |this| {
                 this.rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
             })
+            // SparkCommander patch: no focus ring; the selected cell or row shows where
+            // the keys go.
             .child(self.state)
-            // Clicking a row focuses the table too, so only keyboard focus
-            // shows it, as CSS `:focus-visible` does.
-            .when(
-                focus_handle.is_focused(window) && window.last_input_was_keyboard(),
-                |this| this.focus_ring_style(window, cx),
-            )
     }
 }

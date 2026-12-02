@@ -393,6 +393,25 @@ where
     fn toggle_menu(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
 
+        // SparkCommander patch: on macOS, AppKit's own pop-up menu, see `MacControls`.
+        #[cfg(target_os = "macos")]
+        if cx.has_global::<crate::MacControls>() && !self.searchable && !self.state.open {
+            let delegate = &self.state.list.read(cx).delegate().delegate;
+            let labels = (0..delegate.items_count(0))
+                .filter_map(|row| delegate.item(IndexPath::new(row)).map(|item| item.title()))
+                .collect();
+            let selected = self.selected_index(cx).map(|ix| ix.row);
+            let this = cx.entity().downgrade();
+            crate::native_menu::pop_up_list(labels, selected, self.state.bounds, window, cx, move |row, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.set_selected_index(Some(IndexPath::new(row)), window, cx);
+                    cx.emit(SelectEvent::Confirm(this.selected_value().cloned()));
+                    cx.notify();
+                });
+            });
+            return;
+        }
+
         self.set_open(!self.state.open, cx);
 
         if self.state.open {
@@ -518,7 +537,19 @@ where
         let outline_visible = self.state.open || (is_focused && !self.state.disabled);
 
         let (bg, fg) = input_style(self.state.disabled, cx);
+        // SparkCommander patch: AppKit's pop-up button, see `MacControls`: filled
+        // as a push button, 24 px, with its up and down chevrons.
+        let mac = cx
+            .try_global::<crate::MacControls>()
+            .copied()
+            .filter(|_| !cx.has_global::<crate::NativeControls>() && self.state.appearance);
+        let native_combo = cx
+            .try_global::<crate::NativeControls>()
+            .copied()
+            .filter(|native| native.combo_button && self.state.appearance && !self.state.disabled);
 
+        // SparkCommander patch: GTK's combo box as the theme draws it, its arrow in it, see `ToolkitControls::combo`.
+        let gtk_combo = crate::toolkit::drawn(cx, |controls| controls.combo.as_ref()).filter(|_| self.state.appearance);
         self.state.list.update(cx, |list, cx| {
             list.set_searchable(searchable, cx);
             list.delegate_mut().size = self.state.size;
@@ -550,12 +581,51 @@ where
                         })
                         .input_size(self.state.size)
                         .input_text_size(self.state.size)
+                        .when_some(mac, |this, mac| {
+                            this.bg(mac.button)
+                                .text_color(mac.text)
+                                .border_color(cx.theme().transparent)
+                                .rounded(px(6.))
+                                .when(matches!(self.state.size, Size::Medium | Size::Large), |this| {
+                                    this.h(px(24.)).py_0()
+                                })
+                        })
+                        // SparkCommander patch: Windows' and GNOME's combo box is a push button, see `NativeControls`.
+                        .when_some(native_combo, |this, native| {
+                            let [(fill, frame), (hover, hover_frame), _] = native.button;
+                            this.bg(fill)
+                                .border_color(frame)
+                                .text_color(native.button_text)
+                                .when(native.bold, |this| this.font_weight(gpui::FontWeight::BOLD))
+                                .hover(|this| this.bg(hover).border_color(hover_frame))
+                        })
+                        .when_some(gtk_combo.clone(), |this, (scale, combo)| {
+                            let (disabled, open, images) = (self.state.disabled, self.state.open, combo.images.clone());
+                            let end = px(images.0[0].size(0).height.0 as f32 / scale / 2. - 1.).floor();
+                            let ends = gpui::Edges { left: end, right: combo.arrow.max(end), top: end, bottom: end };
+                            let state = if disabled { crate::toolkit::DISABLED } else { crate::toolkit::NORMAL };
+                            this.group(crate::toolkit::COMBO)
+                                .bg(cx.theme().transparent)
+                                .border_0()
+                                .rounded_none()
+                                .opacity(1.)
+                                .pl(combo.inset)
+                                .pr(combo.arrow)
+                                .text_color(combo.text[state])
+                                .child(match open {
+                                    true => crate::toolkit::framed(scale, images.0[crate::toolkit::PRESSED].clone(), ends).absolute().inset_0(),
+                                    false => crate::toolkit::layers(crate::toolkit::COMBO, disabled, move |state| {
+                                        crate::toolkit::framed(scale, images.0[state].clone(), ends)
+                                    }),
+                                })
+                        })
                         .refine_style(&self.state.style)
-                        .when(outline_visible && self.state.appearance, |this| {
-                            this.border_1().border_color(cx.theme().ring)
+                        .when(outline_visible && self.state.appearance && gtk_combo.is_none(), |this| {
+                            let ring = mac.map_or(cx.theme().ring, |mac| mac.accent);
+                            this.border_1().border_color(ring)
                         })
                         .when(
-                            outline_visible && self.state.appearance && self.focus_ring_enabled,
+                            outline_visible && self.state.appearance && self.focus_ring_enabled && gtk_combo.is_none(),
                             |this| this.focus_ring_style(window, cx),
                         )
                         .when(allow_open, |this| {
@@ -590,11 +660,15 @@ where
                                         }
                                     }))
                                 })
-                                .when(!show_clean, |this| {
+                                .when(!show_clean && gtk_combo.is_none(), |this| {
                                     let icon = match self.icon.clone() {
                                         Some(icon) => icon
                                             .xsmall()
                                             .text_color(cx.theme().muted_foreground)
+                                            .into_any_element(),
+                                        None if mac.is_some() => Icon::new(IconName::ChevronsUpDown)
+                                            .xsmall()
+                                            .text_color(cx.theme().foreground)
                                             .into_any_element(),
                                         None => Caret::new(self.state.size)
                                             .text_color(cx.theme().muted_foreground)

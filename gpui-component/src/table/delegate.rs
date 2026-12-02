@@ -1,7 +1,10 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): a cell can have a
+// context menu and a background of its own. Changes are marked "SparkCommander patch".
+
 use std::ops::Range;
 
 use gpui::{
-    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    App, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     SharedString, Stateful, Styled as _, Window, div,
 };
 
@@ -106,6 +109,25 @@ pub trait TableDelegate: Sized + 'static {
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         menu
+    }
+
+    /// SparkCommander patch: the context menu of the cell at the given row and column;
+    /// its row's, unless given.
+    fn cell_context_menu(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        self.context_menu(row_ix, menu, window, cx)
+    }
+
+    /// SparkCommander patch: the background of the cell at the given row and column,
+    /// under the selection's.
+    fn cell_background(&self, row_ix: usize, col_ix: usize, cx: &App) -> Option<Hsla> {
+        None
     }
 
     /// Render cell at the given row and column.

@@ -1,3 +1,7 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): a track's border is
+// a line on the view's side, a thumb may have an outline, as GTK draws them;
+// `reveal_on_motion`, GTK 4's overlay indicator.
+// Changes are marked "SparkCommander patch".
 use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 
 use instant::{Duration, Instant};
@@ -671,9 +675,17 @@ pub struct ScrollbarThumbStyle {
     inset: Option<Pixels>,
     radius: Option<Pixels>,
     min_length: Option<Pixels>,
+    // SparkCommander patch: a 1 px outline, as GTK's sliders have.
+    border: Option<Hsla>,
 }
 
 impl ScrollbarThumbStyle {
+    /// SparkCommander patch: the thumb outlined 1 px in `border`, in every state.
+    pub fn border_color(mut self, border: Hsla) -> Self {
+        self.border = Some(border);
+        self
+    }
+
     pub fn bg(mut self, background: impl Into<Background>) -> Self {
         self.background = Some(background.into());
         self
@@ -826,6 +838,7 @@ pub struct Scrollbar {
     /// being dragged for some complex interactions for reducing CPU usage.
     max_fps: usize,
     styles: ScrollbarStyles,
+    reveal_on_motion: bool,
 }
 
 impl Scrollbar {
@@ -845,7 +858,14 @@ impl Scrollbar {
             viewport_bounds: None,
             use_layout_bounds: false,
             styles: ScrollbarStyles::default(),
+            reveal_on_motion: false,
         }
+    }
+
+    /// SparkCommander patch: shown also while the pointer moves over the view, fading as after a scroll (GTK 4's overlay indicator).
+    pub fn reveal_on_motion(mut self) -> Self {
+        self.reveal_on_motion = true;
+        self
     }
 
     /// Create with horizontal scrollbar.
@@ -1043,6 +1063,7 @@ impl Scrollbar {
             inset: Some(inset),
             radius: Some(radius),
             min_length: Some(MIN_THUMB_SIZE),
+            border: None,
         }
     }
 
@@ -1179,6 +1200,7 @@ pub struct AxisPrepaintState {
     // Bounds of thumb to be rendered.
     thumb_fill_bounds: Bounds<Pixels>,
     thumb_bg: Background,
+    thumb_border: Option<Hsla>,
     geometry: ThumbGeometry,
     active_geometry: ThumbGeometry,
     track_width: Pixels,
@@ -1545,6 +1567,7 @@ impl Element for Scrollbar {
                 thumb_bounds,
                 thumb_fill_bounds,
                 thumb_bg,
+                thumb_border: self.styles.thumb.border.or(cx.theme().scrollbar.styles().thumb.border),
                 geometry,
                 active_geometry,
                 track_width,
@@ -1577,6 +1600,7 @@ impl Element for Scrollbar {
         let view_id = window.current_view();
         let hitbox_bounds = prepaint.hitbox.bounds;
         let is_hover_to_show = mode.is_hover();
+        let idle = theme.scrollbar.motion().idle();
 
         window.with_content_mask(
             Some(ContentMask {
@@ -1614,28 +1638,24 @@ impl Element for Scrollbar {
                             bounds: painted_bounds,
                             corner_radii: (0.).into(),
                             background: gpui::transparent_black().into(),
-                            border_widths: if is_vertical {
-                                Edges {
-                                    top: px(0.),
-                                    right: px(0.),
-                                    bottom: px(0.),
-                                    left: px(0.),
-                                }
-                            } else {
-                                Edges {
-                                    top: px(0.),
-                                    right: px(0.),
-                                    bottom: px(0.),
-                                    left: px(0.),
+                            // SparkCommander patch: a track's border is a line on the view's side, as GTK's.
+                            border_widths: {
+                                let line = if state.border.is_transparent() { px(0.) } else { px(1.) };
+                                if is_vertical {
+                                    Edges { top: px(0.), right: px(0.), bottom: px(0.), left: line }
+                                } else {
+                                    Edges { top: line, right: px(0.), bottom: px(0.), left: px(0.) }
                                 }
                             },
                             border_color: painted_border,
                             border_style: BorderStyle::default(),
                         });
 
-                        cx.paint_quad(
-                            fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius),
-                        );
+                        let thumb = fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius);
+                        cx.paint_quad(match state.thumb_border {
+                            Some(border) => thumb.border_widths(px(1.)).border_color(border.opacity(visibility_opacity)),
+                            None => thumb,
+                        });
                     });
 
                     window.on_mouse_event({
@@ -1654,6 +1674,23 @@ impl Element for Scrollbar {
                             }
                         }
                     });
+
+                    // SparkCommander patch: the pointer moving over the view shows it, as a scroll does.
+                    if self.reveal_on_motion {
+                        window.on_mouse_event({
+                            let state = scrollbar_state.clone();
+                            move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase.bubble() && hitbox_bounds.contains(&event.position) {
+                                    let (inner, now) = (state.get(), Instant::now());
+                                    let shown = inner.last_scroll_time.is_some_and(|last| now.saturating_duration_since(last) < idle);
+                                    state.set(inner.with_last_scroll(inner.last_scroll_offset, Some(now)));
+                                    if !shown {
+                                        cx.notify(view_id);
+                                    }
+                                }
+                            }
+                        });
+                    }
 
                     // A thumb follows the finger, unlike content panning. Claim
                     // this touch before the window turns it into wheel deltas.

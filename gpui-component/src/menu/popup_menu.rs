@@ -1,8 +1,17 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): a long menu's
+// scrollbar shows while it scrolls. Changes are marked "SparkCommander patch".
+// Modified for SparkCommander: menus take the window's height, scroll only
+// past it and show no scrollbar but GNOME's overlay one; `with_menu_items` is public; a submenu may
+// run an action of its own when clicked; app menus' items take icons from a
+// `MenuIcons` global; icons are 16 px; app menus' items have letters to press
+// (underlined), from a `MenuMnemonics` global; GNOME's menus (`NativeControls::popover_menus`)
+// open a submenu in their place, in libadwaita's sizes; COSMIC's (`MenuShape`) in its rows and corners.
+// Changes are marked "SparkCommander patch".
+
 use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::menu::menu_item::MenuItemElement;
-use crate::scroll::ScrollableElement;
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -17,6 +26,83 @@ use gpui_base::TestSupportExt as _;
 use std::rc::Rc;
 
 const CONTEXT: &str = "PopupMenu";
+
+/// SparkCommander patch: GNOME's menus, see `NativeControls::popover_menus`.
+fn popover_menus(cx: &App) -> bool {
+    cx.try_global::<crate::NativeControls>().is_some_and(|native| native.popover_menus)
+}
+
+/// SparkCommander patch: a desktop's own menus where neither GNOME's nor a toolkit's apply
+/// (COSMIC's): rows `row_height` high and touching, as wide as the menu, their label
+/// `row_inset` in; separators `separator_inset` in; the menu's corners and its frame. The menu
+/// bar's names in the accent, the open one on a pill.
+#[derive(Clone, Copy)]
+pub struct MenuShape {
+    pub row_height: Pixels,
+    pub row_inset: Pixels,
+    pub separator_inset: Pixels,
+    pub radius: Pixels,
+    pub border: gpui::Hsla,
+}
+
+impl gpui::Global for MenuShape {}
+
+/// SparkCommander patch: see `MenuShape`.
+pub(crate) fn menu_shape(cx: &App) -> Option<MenuShape> {
+    cx.try_global::<MenuShape>().copied()
+}
+
+/// SparkCommander patch: the icon of an app menu's action, as the app chooses.
+pub struct MenuIcons(pub Rc<dyn Fn(&dyn Action) -> Option<Icon>>);
+
+impl gpui::Global for MenuIcons {}
+
+/// SparkCommander patch: the icon of an app menu's submenu, by its name, as the app chooses.
+pub struct SubmenuIcons(pub Rc<dyn Fn(&str) -> Option<Icon>>);
+
+impl gpui::Global for SubmenuIcons {}
+
+/// SparkCommander patch: the letters of a menu's labels, as the app chooses (`true`:
+/// the menu bar's): each label as shown and its letter's char index.
+pub struct MenuMnemonics(pub Rc<dyn Fn(&[&str], bool) -> Vec<(String, Option<usize>)>>);
+
+impl gpui::Global for MenuMnemonics {}
+
+/// SparkCommander patch: the letters underlined only while Alt is held, or in
+/// a menu opened by Alt and its letter, as GTK shows them; they work unseen.
+pub struct MnemonicsOnAlt;
+
+impl gpui::Global for MnemonicsOnAlt {}
+
+/// SparkCommander patch: whether the letters show now: always, without `MnemonicsOnAlt`.
+pub(crate) fn letters_shown(keyed: bool, window: &Window, cx: &App) -> bool {
+    !cx.has_global::<MnemonicsOnAlt>() || keyed || window.modifiers().alt
+}
+
+/// SparkCommander patch: `shown`, its letter at char `at` underlined.
+pub(crate) fn hot_text(shown: SharedString, at: Option<usize>) -> AnyElement {
+    let Some((start, letter)) = at.and_then(|at| shown.char_indices().nth(at)) else {
+        return shown.into_any_element();
+    };
+    let underline = gpui::HighlightStyle {
+        underline: Some(gpui::UnderlineStyle { thickness: px(1.), ..Default::default() }),
+        ..Default::default()
+    };
+    gpui::StyledText::new(shown).with_highlights([(start..start + letter.len_utf8(), underline)]).into_any_element()
+}
+
+/// SparkCommander patch: the letter a key types, lower case.
+pub(crate) fn typed_letter(keystroke: &gpui::Keystroke) -> Option<char> {
+    let one = |text: &str| {
+        let mut chars = text.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    };
+    keystroke.key_char.as_deref().and_then(one).or_else(|| one(&keystroke.key)).and_then(|c| c.to_lowercase().next())
+}
+
+pub(crate) fn is_letter(shown: &str, at: Option<usize>, letter: char) -> bool {
+    at.and_then(|at| shown.chars().nth(at)).and_then(|c| c.to_lowercase().next()) == Some(letter)
+}
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -61,6 +147,8 @@ pub enum PopupMenuItem {
         label: SharedString,
         disabled: bool,
         menu: Entity<PopupMenu>,
+        /// SparkCommander patch: what a click on it runs, as Konsole's New Tab.
+        action: Option<Box<dyn Action>>,
     },
 }
 
@@ -105,6 +193,7 @@ impl PopupMenuItem {
             label: label.into(),
             disabled: false,
             menu,
+            action: None,
         }
     }
 
@@ -293,6 +382,8 @@ pub struct PopupMenu {
     /// the very frame the menu opens. GPUI looks a handle up in the previously
     /// rendered frame, and the trigger was in it when the menu was not yet.
     pub(crate) trigger_focus_handle: Option<FocusHandle>,
+    /// SparkCommander patch: the button a drop-down menu opened from, where it was drawn.
+    pub(crate) trigger_bounds: Option<std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>>,
     selected_index: Option<usize>,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
@@ -303,7 +394,6 @@ pub struct PopupMenu {
 
     /// The parent menu of this menu, if this is a submenu
     parent_menu: Option<WeakEntity<Self>>,
-    scrollable: bool,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
     // This will update on render
@@ -327,6 +417,19 @@ pub struct PopupMenu {
     /// reaches it, while the scroll offset is still baked into its anchor.
     priority: usize,
 
+    /// SparkCommander patch: whether its items have letters (an app menu's, its submenus'
+    /// too), and each item's label as shown with its letter, as last drawn.
+    mnemonics: bool,
+    hot: Vec<(SharedString, Option<usize>)>,
+    /// SparkCommander patch: opened by a key, its letters underlined (see `MnemonicsOnAlt`); whether they are, as last drawn.
+    pub(crate) keyed: bool,
+    shown: bool,
+
+    /// SparkCommander patch: GNOME's: the selected submenu shown in this menu's
+    /// place; this one drawn so inside its parent, without a frame of its own.
+    in_place: bool,
+    embedded: bool,
+
     _subscriptions: Vec<Subscription>,
 }
 
@@ -337,6 +440,7 @@ impl PopupMenu {
             action_context: None,
             previous_focus_handle: None,
             trigger_focus_handle: None,
+            trigger_bounds: None,
             parent_menu: None,
             menu_items: Vec::new(),
             selected_index: None,
@@ -345,12 +449,17 @@ impl PopupMenu {
             max_height: None,
             check_side: Side::Left,
             bounds: Bounds::default(),
-            scrollable: false,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
             size: Size::default(),
             submenu_anchor: (Anchor::TopLeft, Pixels::ZERO),
             priority: gpui_base::POPUP_PRIORITY,
+            mnemonics: false,
+            hot: Vec::new(),
+            keyed: false,
+            shown: true,
+            in_place: false,
+            embedded: false,
             _subscriptions: vec![],
         }
     }
@@ -360,7 +469,53 @@ impl PopupMenu {
         cx: &mut App,
         f: impl FnOnce(Self, &mut Window, &mut Context<PopupMenu>) -> Self,
     ) -> Entity<Self> {
-        cx.new(|cx| f(Self::new(cx), window, cx))
+        cx.new(|cx| {
+            // SparkCommander patch: closed when its window goes to the back (a dialog
+            // opened over it, another app), as GTK's popovers.
+            let behind = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if !window.is_window_active() {
+                    this.dismiss(&Cancel, window, cx);
+                }
+            });
+            let mut menu = f(Self::new(cx), window, cx);
+            menu._subscriptions.push(behind);
+            menu
+        })
+    }
+
+    /// SparkCommander patch: its items (and its submenus') get letters to press, underlined.
+    pub fn mnemonics(mut self, on: bool) -> Self {
+        self.mnemonics = on;
+        self
+    }
+
+    fn mnemonics_on(&self, cx: &App) -> bool {
+        self.mnemonics || self.parent_menu.as_ref().and_then(|parent| parent.upgrade()).is_some_and(|parent| parent.read(cx).mnemonics_on(cx))
+    }
+
+    /// SparkCommander patch: whether it or the menu it hangs from was opened by a key.
+    fn keyed_on(&self, cx: &App) -> bool {
+        self.keyed || self.parent_menu.as_ref().and_then(|parent| parent.upgrade()).is_some_and(|parent| parent.read(cx).keyed_on(cx))
+    }
+
+    /// SparkCommander patch: the item with the letter typed, as a click on it (a submenu opens).
+    fn on_letter(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let held = event.keystroke.modifiers;
+        if held.control || held.alt || held.platform || held.function {
+            return;
+        }
+        let Some(letter) = typed_letter(&event.keystroke) else { return };
+        let Some(ix) = self.hot.iter().position(|(shown, at)| is_letter(shown, *at, letter)) else { return };
+        cx.stop_propagation();
+        match self.menu_items.get(ix) {
+            Some(PopupMenuItem::Submenu { disabled: false, action: None, .. }) => {
+                self.set_selected_index(ix, cx);
+                self._select_submenu(window, cx);
+            }
+            Some(PopupMenuItem::Submenu { disabled: false, action: Some(_), .. }) => self.on_click(ix, window, cx),
+            Some(item) if item.is_clickable() => self.on_click(ix, window, cx),
+            _ => {}
+        }
     }
 
     /// Set the focus handle of Entity to handle actions.
@@ -445,9 +600,8 @@ impl PopupMenu {
         self
     }
 
-    /// Set the menu to be scrollable to show vertical scrollbar.
-    pub fn scrollable(mut self, scrollable: bool) -> Self {
-        self.scrollable = scrollable;
+    /// SparkCommander patch: no effect; every menu scrolls only past the window's height.
+    pub fn scrollable(self, _scrollable: bool) -> Self {
         self
     }
 
@@ -783,7 +937,8 @@ impl PopupMenu {
         self
     }
 
-    pub(super) fn with_menu_items<I>(
+    // SparkCommander patch: public, so a ☰ button's menu holds the app's menus as the menu bar does.
+    pub fn with_menu_items<I>(
         mut self,
         items: impl IntoIterator<Item = I>,
         window: &mut Window,
@@ -801,27 +956,38 @@ impl PopupMenu {
                     disabled,
                     ..
                 } => {
-                    self = self.menu_with_check_and_disabled(
-                        name,
-                        checked,
-                        action.boxed_clone(),
-                        disabled,
-                    )
+                    // SparkCommander patch: an icon where the app gives one, a checked item's beside its check.
+                    let icon = cx.try_global::<MenuIcons>().and_then(|icons| (icons.0)(action.as_ref()));
+                    self.add_menu_item(name, icon, action.boxed_clone(), disabled, checked);
                 }
                 OwnedMenuItem::Separator => {
                     self = self.separator();
                 }
+                // SparkCommander patch: a submenu whose first item is its own name runs that
+                // when clicked, and lists the items after it (and a separator).
+                // GNOME's opens on a click, so lists that item too.
                 OwnedMenuItem::Submenu(submenu) => {
-                    self = self.submenu(submenu.name, window, cx, move |menu, window, cx| {
-                        menu.with_menu_items(submenu.items.clone(), window, cx)
-                    })
+                    let own = match submenu.items.first() {
+                        Some(OwnedMenuItem::Action { name, action, disabled: false, .. }) if *name == submenu.name && !popover_menus(cx) => Some(action.boxed_clone()),
+                        _ => None,
+                    };
+                    let mut items = submenu.items.clone();
+                    if own.is_some() {
+                        let skip = if matches!(items.get(1), Some(OwnedMenuItem::Separator)) { 2 } else { 1 };
+                        items.drain(..skip);
+                    }
+                    // Its own action's icon, as the item would have alone; else the app's for its name.
+                    let icon = own.as_ref().and_then(|own| cx.try_global::<MenuIcons>().and_then(|icons| (icons.0)(own.as_ref())));
+                    let icon = icon.or_else(|| cx.try_global::<SubmenuIcons>().and_then(|icons| (icons.0)(&submenu.name)));
+                    self = self.submenu_with_icon(icon, submenu.name, window, cx, move |menu, window, cx| {
+                        menu.with_menu_items(items.clone(), window, cx)
+                    });
+                    if let Some(PopupMenuItem::Submenu { action, .. }) = self.menu_items.last_mut() {
+                        *action = own;
+                    }
                 }
                 OwnedMenuItem::SystemMenu(_) => {}
             }
-        }
-
-        if self.menu_items.len() > 20 {
-            self.scrollable = true;
         }
 
         self
@@ -884,6 +1050,18 @@ impl PopupMenu {
                         }
                         self.dismiss(&Cancel, window, cx)
                     }
+                    // SparkCommander patch: a submenu's own action.
+                    Some(PopupMenuItem::Submenu {
+                        action: Some(action),
+                        ..
+                    }) => {
+                        self.dispatch_confirm_action(action, window, cx);
+                        self.dismiss(&Cancel, window, cx)
+                    }
+                    // SparkCommander patch: GNOME's submenu opens in the menu's place.
+                    Some(PopupMenuItem::Submenu { .. }) if popover_menus(cx) => {
+                        self._select_submenu(window, cx);
+                    }
                     _ => {}
                 }
             }
@@ -904,6 +1082,94 @@ impl PopupMenu {
         window.dispatch_action(action.boxed_clone(), cx);
     }
 
+    /// SparkCommander patch: on macOS, shows the built menu as an `NSMenu` at
+    /// `position`, see `MacControls`, unless an item draws itself; whether it did.
+    /// The item picked runs as a click on it would.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn show_native(
+        menu: &Entity<PopupMenu>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if !cx.has_global::<crate::MacControls>() {
+            return false;
+        }
+        let Some(entries) = Self::native_entries(menu, window, cx) else {
+            return false;
+        };
+        let menu = menu.clone();
+        crate::native_menu::pop_up_entries(entries, position, window, cx, move |path, window, cx| {
+            Self::activate_path(&menu, &path, window, cx)
+        });
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_entries(
+        menu: &Entity<PopupMenu>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Vec<crate::native_menu::NativeEntry>> {
+        use crate::native_menu::NativeEntry;
+        let this = menu.read(cx);
+        this.menu_items
+            .iter()
+            .map(|item| {
+                Some(match item {
+                    PopupMenuItem::Separator => NativeEntry::Separator,
+                    PopupMenuItem::Label(label) => NativeEntry::Header(label.clone()),
+                    PopupMenuItem::Item { icon, label, disabled, checked, action, .. } => NativeEntry::Item {
+                        label: label.clone(),
+                        disabled: *disabled,
+                        checked: *checked,
+                        icon: icon.clone(),
+                        key: action.as_ref().and_then(|action| this.native_key(action.as_ref(), window, cx)),
+                    },
+                    PopupMenuItem::ElementItem { .. } => return None,
+                    PopupMenuItem::Submenu { label, disabled, menu, .. } => NativeEntry::Submenu {
+                        label: label.clone(),
+                        disabled: *disabled,
+                        items: Self::native_entries(menu, window, cx)?,
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// An action's shortcut, looked up as the drawn menu's hint is; one keystroke only.
+    #[cfg(target_os = "macos")]
+    fn native_key(&self, action: &dyn Action, window: &Window, cx: &App) -> Option<gpui::Keystroke> {
+        let action_context = self.resolved_action_context(cx);
+        let binding = [action_context.as_ref(), self.trigger_focus_handle.as_ref(), self.previous_focus_handle.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|handle| window.highest_precedence_binding_for_action_in(action, handle))
+            .or_else(|| window.highest_precedence_binding_for_action_in_context(action, gpui::KeyContext::default()))?;
+        match binding.keystrokes() {
+            [stroke] => Some(stroke.inner().clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn activate_path(menu: &Entity<PopupMenu>, path: &[usize], window: &mut Window, cx: &mut App) {
+        let Some((&ix, rest)) = path.split_first() else {
+            return;
+        };
+        let submenu = match menu.read(cx).menu_items.get(ix) {
+            Some(PopupMenuItem::Submenu { menu, .. }) => Some(menu.clone()),
+            _ => None,
+        };
+        match submenu {
+            Some(submenu) => Self::activate_path(&submenu, rest, window, cx),
+            None => menu.update(cx, |this, cx| {
+                this.selected_index = Some(ix);
+                this.confirm(&Confirm { secondary: false }, window, cx);
+            }),
+        }
+    }
+
     fn resolved_action_context(&self, cx: &App) -> Option<FocusHandle> {
         self.action_context.clone().or_else(|| {
             let parent = self.parent_menu.as_ref()?.upgrade()?;
@@ -917,6 +1183,22 @@ impl PopupMenu {
             self.scroll_handle.scroll_to_item(ix);
             cx.notify();
         }
+    }
+
+    /// The highlighted item, as the arrow keys leave it.
+    pub fn highlighted(&self) -> Option<usize> {
+        self.selected_index
+    }
+
+    /// Highlights item `ix`, as the arrow keys do.
+    pub fn highlight(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.set_selected_index(ix, cx);
+    }
+
+    /// Chooses item `ix`, as Enter does.
+    pub fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_index = Some(ix);
+        self.confirm(&Confirm { secondary: false }, window, cx);
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -959,6 +1241,13 @@ impl PopupMenu {
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        // SparkCommander patch: GNOME's submenu goes back to its parent's items.
+        if popover_menus(cx) {
+            if !self.back_to_parent(window, cx) && self.parent_menu.is_none() {
+                cx.propagate();
+            }
+            return;
+        }
         let handled = if matches!(self.submenu_anchor.0, Anchor::TopLeft | Anchor::BottomLeft) {
             self._unselect_submenu(window, cx)
         } else {
@@ -980,6 +1269,12 @@ impl PopupMenu {
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        if popover_menus(cx) {
+            if !self._select_submenu(window, cx) && self.parent_menu.is_none() {
+                cx.propagate();
+            }
+            return;
+        }
         let handled = if matches!(self.submenu_anchor.0, Anchor::TopLeft | Anchor::BottomLeft) {
             self._select_submenu(window, cx)
         } else {
@@ -1002,9 +1297,23 @@ impl PopupMenu {
 
     fn _select_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(active_submenu) = self.active_submenu() {
+            // SparkCommander patch: GNOME's in this menu's place, its first item
+            // highlighted only when opened by a key, as GTK's.
+            let gnome = popover_menus(cx);
+            if gnome {
+                self.in_place = true;
+                let trigger = self.trigger_bounds.clone();
+                active_submenu.update(cx, |view, _| {
+                    view.embedded = true;
+                    view.trigger_bounds = trigger;
+                });
+            }
+            let first = !gnome || window.last_input_was_keyboard();
             // Focus the submenu, so that can be handle the action.
             active_submenu.update(cx, |view, cx| {
-                view.set_selected_index(0, cx);
+                if first {
+                    view.set_selected_index(0, cx);
+                }
                 view.focus_handle.focus(window, cx);
             });
             cx.notify();
@@ -1024,6 +1333,23 @@ impl PopupMenu {
         }
 
         return false;
+    }
+
+    /// SparkCommander patch: GNOME's: from this submenu, shown in its parent's
+    /// place, back to the parent's items, its own item still highlighted.
+    fn back_to_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(parent) = self.parent_menu.as_ref().and_then(|parent| parent.upgrade()) else {
+            return false;
+        };
+        self.selected_index = None;
+        parent.update(cx, |view, cx| view.close_in_place(window, cx));
+        true
+    }
+
+    fn close_in_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_place = false;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 
     fn _focus_parent_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1063,6 +1389,7 @@ impl PopupMenu {
     /// The submenu is closed together with its parent, same as macOS menus.
     fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_index = None;
+        self.in_place = false;
         cx.emit(DismissEvent);
 
         // Focus back to the previous focused handle, unless the item's click
@@ -1109,7 +1436,8 @@ impl PopupMenu {
         // inside the submenu, let the submenu to handle it.
         //
         // Otherwise the submenu will be dismissed before its item's `on_click`.
-        if self.active_submenu().is_some() {
+        // SparkCommander patch: GNOME's only while shown in its place, not its item merely highlighted.
+        if self.active_submenu().is_some() && (!popover_menus(cx) || self.in_place) {
             return;
         }
 
@@ -1162,13 +1490,22 @@ impl PopupMenu {
 
     fn render_icon(
         has_icon: bool,
+        check_column: bool,
         checked: bool,
         icon: Option<Icon>,
         _: &mut Window,
         _: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<AnyElement> {
         if !has_icon {
             return None;
+        }
+
+        // SparkCommander patch: where a checked item has an icon, the checks in a column of
+        // their own before the icons, as Breeze's and Windows 11's menus.
+        if check_column {
+            let check = if checked { Icon::new(IconName::Check) } else { Icon::empty() };
+            let icon = icon.unwrap_or_else(Icon::empty);
+            return Some(h_flex().flex_none().gap_1().mr_1().child(check.size_4()).child(icon.size_4()).into_any_element());
         }
 
         let icon = if let Some(icon) = icon {
@@ -1179,7 +1516,8 @@ impl PopupMenu {
             Icon::empty()
         };
 
-        Some(icon.xsmall())
+        // SparkCommander patch: 16 px and 8 px from the label, as Breeze's and Windows 11's menus.
+        Some(icon.size_4().mr_1().into_any_element())
     }
 
     #[inline]
@@ -1205,6 +1543,14 @@ impl PopupMenu {
         };
     }
 
+    /// SparkCommander patch: item `ix`'s label, its letter underlined if it has one.
+    fn hot_label(&self, ix: usize, label: &SharedString) -> AnyElement {
+        match self.hot.get(ix) {
+            Some((shown, at)) => hot_text(shown.clone(), at.filter(|_| self.shown)),
+            None => label.clone().into_any_element(),
+        }
+    }
+
     fn render_item(
         &self,
         ix: usize,
@@ -1214,6 +1560,7 @@ impl PopupMenu {
         cx: &mut Context<Self>,
     ) -> MenuItemElement {
         let has_left_icon = options.has_left_icon;
+        let check_column = options.check_column;
         let is_left_check = options.check_side.is_left() && item.is_checked();
         let right_check_icon = if options.check_side.is_right() && item.is_checked() {
             Some(Icon::new(IconName::Check).xsmall())
@@ -1222,22 +1569,46 @@ impl PopupMenu {
         };
 
         let selected = self.selected_index == Some(ix);
+        // SparkCommander patch: on macOS's highlight (the accent) the key is white too.
+        let lit_key = cx
+            .try_global::<crate::MacControls>()
+            .filter(|_| selected && !cx.has_global::<crate::NativeControls>())
+            .map(|mac| mac.on_accent);
         const EDGE_PADDING: Pixels = px(4.);
-        const INNER_PADDING: Pixels = px(8.);
+        // SparkCommander patch: GNOME's rows are libadwaita's: 30 px, 12 px in, 6 px corners;
+        // GTK's as the theme's, see `ToolkitControls::menus`.
+        let gnome = popover_menus(cx);
+        let gtk = crate::toolkit::menus(cx).map(|(_, menus)| menus);
+        // SparkCommander patch: see `MenuShape`.
+        let shape = menu_shape(cx).filter(|_| gtk.is_none() && !gnome);
+        let inner_padding = match &gtk {
+            Some(menus) => menus.row_inset,
+            None if gnome => px(12.),
+            None => shape.map_or(px(8.), |shape| shape.row_inset),
+        };
 
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
 
-        let (item_height, radius) = match self.size {
-            Size::Small => (px(20.), options.radius.half()),
+        let (item_height, radius) = match (self.size, shape) {
+            (Size::Small, _) => (px(20.), options.radius.half()),
+            _ if gnome => (px(30.), px(6.)),
+            _ if gtk.is_some() => (gtk.as_ref().map_or(px(26.), |menus| menus.row_height), px(0.)),
+            (_, Some(shape)) => (shape.row_height, px(0.)),
             _ => (px(26.), options.radius),
         };
+        // The first and last rows' highlight round as the menu's corners.
+        let (first, last) = (ix == 0, ix + 1 == self.menu_items.len());
 
         let this = MenuItemElement::new(ix)
+            // SparkCommander patch: a row keeps its height; a list taller than the room scrolls.
+            .flex_shrink_0()
             .relative()
             .text_sm()
             .py_0()
-            .px(INNER_PADDING)
+            .px(inner_padding)
             .rounded(radius)
+            .when_some(shape.filter(|_| first), |this, shape| this.rounded_t(shape.radius))
+            .when_some(shape.filter(|_| last), |this, shape| this.rounded_b(shape.radius))
             .items_center()
             .selected(selected)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
@@ -1267,12 +1638,17 @@ impl PopupMenu {
             .when_some(item.a11y_label(), |this, label| this.aria_label(label));
 
         match item {
+            // GNOME's 6 px above and below, as wide as the rows.
             PopupMenuItem::Separator => this
                 .h_auto()
                 .p_0()
-                .my_0p5()
-                .mx_neg_1()
-                .border_b(px(2.))
+                .when(gnome, |this| this.my_1())
+                .when(!gnome, |this| this.my_0p5().mx_neg_1())
+                .when_some(shape, |this, shape| this.my_0().mx(shape.separator_inset))
+                // SparkCommander patch: without the item's frame, which drew a second line over it.
+                .border_0()
+                .rounded_none()
+                .border_b(px(1.))
                 .border_color(cx.theme().border)
                 .disabled(true),
             PopupMenuItem::Label(label) => this.disabled(true).cursor_default().child(
@@ -1280,7 +1656,7 @@ impl PopupMenu {
                     .cursor_default()
                     .items_center()
                     .gap_x_1()
-                    .children(Self::render_icon(has_left_icon, false, None, window, cx))
+                    .children(Self::render_icon(has_left_icon, check_column, false, None, window, cx))
                     .child(div().flex_1().child(label.clone())),
             ),
             PopupMenuItem::ElementItem {
@@ -1303,6 +1679,7 @@ impl PopupMenu {
                         .gap_x_1()
                         .children(Self::render_icon(
                             has_left_icon,
+                            check_column,
                             is_left_check,
                             icon.clone(),
                             window,
@@ -1322,6 +1699,10 @@ impl PopupMenu {
                 let show_link_icon = *is_link && self.external_link_icon;
                 let action = action.as_ref().map(|action| action.boxed_clone());
                 let key = self.render_key_binding(action, window, cx);
+                let key = key.map(|key| match lit_key {
+                    Some(white) => key.text_color(white),
+                    None => key,
+                });
 
                 this.when(!disabled, |this| {
                     this.on_click(
@@ -1333,6 +1714,7 @@ impl PopupMenu {
                 .gap_x_1()
                 .children(Self::render_icon(
                     has_left_icon,
+                    check_column,
                     is_left_check,
                     icon.clone(),
                     window,
@@ -1344,7 +1726,7 @@ impl PopupMenu {
                         .gap_3()
                         .items_center()
                         .justify_between()
-                        .when(!show_link_icon, |this| this.child(label.clone()))
+                        .when(!show_link_icon, |this| this.child(self.hot_label(ix, label)))
                         .children(right_check_icon)
                         .when(show_link_icon, |this| {
                             this.child(
@@ -1368,9 +1750,28 @@ impl PopupMenu {
                 label,
                 menu,
                 disabled,
-            } => this
+                action,
+            } => {
+                let key = self.render_key_binding(action.as_ref().map(|action| action.boxed_clone()), window, cx);
+                let key = key.map(|key| match lit_key {
+                    Some(white) => key.text_color(white),
+                    None => key,
+                });
+                this
                 .selected(selected)
                 .disabled(*disabled)
+                // SparkCommander patch: clicked, it runs its own action, its key shown;
+                // GNOME's opens in the menu's place.
+                .when(action.is_some() && !disabled && !gnome, |this| {
+                    this.on_click(cx.listener(move |this, _, window, cx| this.on_click(ix, window, cx)))
+                })
+                .when(gnome && !disabled, |this| {
+                    this.on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.selected_index = Some(ix);
+                        this._select_submenu(window, cx);
+                    }))
+                })
                 .items_start()
                 .child(
                     h_flex()
@@ -1380,6 +1781,7 @@ impl PopupMenu {
                         .gap_x_1()
                         .children(Self::render_icon(
                             has_left_icon,
+                            check_column,
                             false,
                             icon.clone(),
                             window,
@@ -1391,15 +1793,21 @@ impl PopupMenu {
                                 .gap_2()
                                 .items_center()
                                 .justify_between()
-                                .child(label.clone())
+                                .child(self.hot_label(ix, label))
                                 .child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .xsmall()
-                                        .text_color(cx.theme().muted_foreground),
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .children(key)
+                                        .child(
+                                            Icon::new(IconName::ChevronRight)
+                                                .xsmall()
+                                                .text_color(cx.theme().muted_foreground),
+                                        ),
                                 ),
                         ),
                 )
-                .when(selected, |this| {
+                .when(selected && !gnome, |this| {
                     this.child({
                         let (anchor, left) = self.submenu_anchor;
                         let is_bottom_pos =
@@ -1421,7 +1829,8 @@ impl PopupMenu {
                         )
                         .with_priority(self.priority + 1)
                     })
-                }),
+                })
+            }
         }
     }
 }
@@ -1437,6 +1846,8 @@ impl Focusable for PopupMenu {
 #[derive(Clone, Copy)]
 struct RenderOptions {
     has_left_icon: bool,
+    /// SparkCommander patch: a checked item has an icon (`render_icon`).
+    check_column: bool,
     check_side: Side,
     radius: Pixels,
 }
@@ -1466,10 +1877,24 @@ impl Render for PopupMenu {
         let view = cx.entity().clone();
         let items_count = self.menu_items.len();
 
-        let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
-            window_half_height.min(px(450.))
-        });
+        // SparkCommander patch: the items' letters, as the app chooses them.
+        let mnemonics = cx.try_global::<MenuMnemonics>().filter(|_| self.mnemonics_on(cx)).map(|mnemonics| mnemonics.0.clone());
+        self.shown = letters_shown(self.keyed_on(cx), window, cx);
+        self.hot = match mnemonics {
+            Some(mnemonics) => {
+                let labels: Vec<&str> = self.menu_items.iter().map(|item| match item {
+                    PopupMenuItem::Item { label, .. } | PopupMenuItem::Submenu { label, .. } => label.as_ref(),
+                    _ => "",
+                }).collect();
+                mnemonics(&labels, false).into_iter().map(|(shown, at)| (shown.into(), at)).collect()
+            }
+            None => Vec::new(),
+        };
+
+        // SparkCommander patch: the window's height (upstream: half of it, at most 450px).
+        let max_height = self
+            .max_height
+            .unwrap_or_else(|| window.viewport_size().height - px(16.));
 
         let has_left_icon = self
             .menu_items
@@ -1477,8 +1902,22 @@ impl Render for PopupMenu {
             .any(|item| item.has_left_icon(self.check_side));
 
         let max_width = self.max_width();
+        // SparkCommander patch: GNOME's submenu shown in this menu's place, its name over it.
+        let gnome = popover_menus(cx);
+        let gtk = crate::toolkit::menus(cx).map(|(_, menus)| menus);
+        let shape = menu_shape(cx).filter(|_| gtk.is_none() && !gnome);
+        let in_place = match self.selected_index.and_then(|ix| self.menu_items.get(ix)) {
+            Some(PopupMenuItem::Submenu { label, menu, .. }) if gnome && self.in_place => Some((label.clone(), menu.clone())),
+            _ => None,
+        };
+        let showing_submenu = in_place.is_some();
+        let check_column = self.check_side.is_left() && self.menu_items.iter().any(|item| match item {
+            PopupMenuItem::Item { icon, checked, .. } | PopupMenuItem::ElementItem { icon, checked, .. } => *checked && icon.is_some(),
+            _ => false,
+        });
         let options = RenderOptions {
             has_left_icon,
+            check_column,
             check_side: self.check_side,
             radius: cx.theme().radius.min(px(8.)),
         };
@@ -1495,24 +1934,103 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
+            .when(!self.hot.is_empty(), |this| this.on_key_down(cx.listener(Self::on_letter)))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
-            .popover_style(cx)
+            // SparkCommander patch: inside its parent, GNOME's submenu has no frame of its own;
+            // GNOME's popovers have 12 px corners.
+            .when(!self.embedded, |this| this.popover_style(cx))
+            .when(gnome && !self.embedded, |this| this.rounded(px(12.)))
+            // GTK's: the theme's fill and border; square under the menu bar (a menu with letters) or as the theme's.
+            .when_some(gtk.clone().filter(|_| !self.embedded), |this, menus| {
+                this.bg(menus.fill)
+                    .shadow(crate::styled::popover_shadow(menus.border, 1.))
+                    .rounded(if self.mnemonics_on(cx) { menus.radius } else { menus.context_radius })
+            })
+            // SparkCommander patch: see `MenuShape`.
+            .when_some(shape.filter(|_| !self.embedded), |this, shape| {
+                this.shadow(crate::styled::popover_shadow(shape.border, 1.)).rounded(shape.radius)
+            })
+            // SparkCommander patch: Windows 11's flyout shadow, as WinUI's (Fluent's shadow16).
+            .when(cx.try_global::<crate::NativeControls>().is_some_and(|native| native.card.is_some()), |this| {
+                let ink = if cx.theme().is_dark() { 0.28 } else { 0.14 };
+                this.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), crate::popover_ring(cx)).blur_radius(px(0.)).spread_radius(px(1.)),
+                    gpui::BoxShadow::new(px(0.), px(8.), gpui::hsla(0., 0., 0., ink)).blur_radius(px(8.)),
+                ])
+            })
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()
-            .child(
+            .when_some(in_place, |this, (label, menu)| {
+                let view = view.clone();
+                // Its own submenu in its place: that one's header alone.
+                let deeper = menu.read(cx).in_place;
+                // As tall as the room above or under its button, the menu going where it fits (else the
+                // window's), inside the window's own frame (GNOME's shadow); not from where the menu is,
+                // which its height decides. The arrow and margins (22 px), the header and frame (38) taken.
+                let (top, bottom) = match window.window_decorations() {
+                    gpui::Decorations::Client { tiling } => {
+                        let inset = window.client_inset().unwrap_or_default();
+                        (if tiling.top { px(0.) } else { inset }, if tiling.bottom { px(0.) } else { inset })
+                    }
+                    gpui::Decorations::Server => (px(0.), px(0.)),
+                };
+                let height = window.viewport_size().height;
+                let room = match self.trigger_bounds.as_ref().map(|trigger| trigger.get()) {
+                    Some(trigger) => (height - bottom - trigger.bottom()).max(trigger.top() - top),
+                    None => height - top - bottom,
+                } - px(22. + 38.);
+                if room > px(0.) {
+                    menu.update(cx, |menu, _| menu.max_height = Some(room));
+                }
+                let back = h_flex()
+                    .id("submenu-back")
+                    .relative()
+                    .h(px(30.))
+                    .mx(px(6.))
+                    .mt(px(6.))
+                    // The name clear of the arrow on both sides, centred.
+                    .px(px(32.))
+                    .rounded(px(6.))
+                    .justify_center()
+                    .items_center()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .hover(|this| this.bg(cx.theme().tokens.accent))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .child(Icon::new(IconName::ChevronLeft).xsmall().text_color(cx.theme().muted_foreground)),
+                    )
+                    .child(label)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.close_in_place(window, cx)));
+                this.child(
+                    v_flex()
+                        .when(!deeper, |this| this.child(back))
+                        .child(menu)
+                        .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
+                )
+            })
+            .when(!showing_submenu, |this| this.child(
                 v_flex()
                     .id("items")
-                    .p_1()
-                    .gap_y_0p5()
+                    .when(gnome, |this| this.p(px(6.)))
+                    .when(!gnome, |this| this.p_1())
+                    .when_some(gtk.as_ref(), |this, menus| this.px_0().py(menus.padding))
+                    .when(shape.is_some(), |this| this.p_0())
+                    // GTK's rows touch, as the theme's.
+                    .map(|this| match gtk.is_some() || shape.is_some() {
+                        true => this.gap_y_0(),
+                        false => this.gap_y_0p5(),
+                    })
                     .min_w(rems(8.))
                     .when_some(self.min_width, |this, min_width| this.min_w(min_width))
                     .max_w(max_width)
-                    .when(self.scrollable, |this| {
-                        this.max_h(max_height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                    })
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
                     .children(
                         self.menu_items
                             .iter()
@@ -1522,9 +2040,14 @@ impl Render for PopupMenu {
                             .map(|(ix, item)| self.render_item(ix, item, options, window, cx)),
                     )
                     .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
-            )
-            .when(self.scrollable, |this| {
-                this.vertical_scrollbar(&self.scroll_handle)
+            ))
+            // SparkCommander patch: GNOME's long menu shows GTK 4's overlay scrollbar while it scrolls or the pointer moves over it.
+            .when(gnome && !showing_submenu, |this| {
+                this.child(div().absolute().inset_0().child(
+                    crate::scroll::Scrollbar::vertical(&self.scroll_handle)
+                        .mode(crate::scroll::ScrollbarMode::Scrolling)
+                        .reveal_on_motion(),
+                ))
             })
     }
 }

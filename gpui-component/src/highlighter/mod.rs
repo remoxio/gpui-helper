@@ -1,3 +1,7 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): the editor's
+// highlighter factory is public, so an app can wrap it. Changes are marked
+// "SparkCommander patch".
+
 mod language_name;
 pub use gpui_base::input::{
     Diagnostic, DiagnosticEntry, DiagnosticRelatedInformation, DiagnosticSet, DiagnosticSeverity,
@@ -10,11 +14,12 @@ pub(crate) use diagnostic_styles::*;
 
 #[cfg(feature = "tree-sitter")]
 mod input_adapter;
+// SparkCommander patch: public, was pub(crate).
 #[cfg(feature = "tree-sitter")]
-pub(crate) use input_adapter::input_highlighter_factory;
+pub use input_adapter::input_highlighter_factory;
 
 #[cfg(not(feature = "tree-sitter"))]
-pub(crate) fn input_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
+pub fn input_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
     std::rc::Rc::new(|_| None)
 }
 

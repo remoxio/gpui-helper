@@ -1,3 +1,7 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): the highlighter
+// factory is public, and a background parse leaves the fold candidates alone
+// when folding is not asked of it. Changes are marked "SparkCommander patch".
+
 use std::{
     cell::RefCell,
     ops::Range,
@@ -19,7 +23,8 @@ use tree_sitter::{InputEdit, ParseOptions, Point};
 
 use super::{LanguageRegistry, SyntaxHighlighter, highlighter::parse_input_bytes};
 
-pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
+/// SparkCommander patch: public, was pub(crate).
+pub fn input_highlighter_factory() -> InputHighlighterFactory {
     Rc::new(|language| {
         LanguageRegistry::singleton().has_parser(language).then(|| {
             Box::new(TreeSitterInputHighlighter::new(language)) as Box<dyn InputHighlighter>
@@ -117,9 +122,12 @@ impl TreeSitterInputHighlighter {
                 highlighter
                     .borrow_mut()
                     .apply_background_tree(tree, &text_for_apply, injections);
-                let _ = entity.update(cx, |state, cx| {
-                    state.apply_highlighter_fold_candidates(folds, cx);
-                });
+                // SparkCommander patch: without folding, the folds are someone else's.
+                if folding {
+                    let _ = entity.update(cx, |state, cx| {
+                        state.apply_highlighter_fold_candidates(folds, cx);
+                    });
+                }
             }
         });
         parse_task.borrow_mut().replace(task);

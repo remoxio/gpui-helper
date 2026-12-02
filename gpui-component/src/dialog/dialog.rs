@@ -1,13 +1,21 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): a dialog moves by
+// its title, can open centred over a part of the window, and fades in
+// without sliding. Changes are marked "SparkCommander patch".
+// Modified for SparkCommander: the title is smaller and ends in "…" when
+// long; on macOS, KDE, GNOME and Windows the frame is a window's there; a
+// dialog opens in the middle. Changes are marked "SparkCommander patch".
+
 use super::entrance::{DialogEntrance, EntranceSurface};
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
-use std::{rc::Rc, sync::LazyLock, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
-    Action, Anchor, Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Edges,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
-    prelude::FluentBuilder, px,
+    Action, Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
+    DispatchPhase, Edges, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, WindowControlArea, anchored, canvas, div, hsla,
+    point, prelude::FluentBuilder, px,
 };
 use gpui_base::{ElementExt as _, TextSelectionScopeId};
 use rust_i18n::t;
@@ -16,7 +24,7 @@ use crate::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT, WindowExt as _,
     animation::cubic_bezier,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::{DialogContent, DialogDispatchAnchor, DialogTitle},
+    dialog::{DialogContent, DialogDispatchAnchor},
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -27,6 +35,20 @@ pub use gpui_base::actions::{Cancel, Confirm};
 type OkHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static>;
 type CancelHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static>;
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// SparkCommander patch: how tall the band with the title is.
+const TITLE_BAND_HEIGHT: f32 = 40.;
+
+/// SparkCommander patch: where a dialog moved by its title is, kept across frames.
+#[derive(Default)]
+struct DialogMove {
+    /// The top left corner it was moved to.
+    origin: Cell<Option<Point<Pixels>>>,
+    /// The top left corner it was last laid out at.
+    laid_out: Cell<Point<Pixels>>,
+    /// Where the mouse holds it, from its top left corner, while it moves.
+    grab: Cell<Option<Point<Pixels>>>,
+}
 
 /// Overwrite `slot` only when `value` was explicitly set.
 fn merge_field<T>(slot: &mut Option<T>, value: Option<T>) {
@@ -147,37 +169,66 @@ impl DialogButtonProps {
     }
 
     pub(crate) fn render_ok(&self, _: &mut Window, _: &mut App) -> AnyElement {
-        let ok_text = self
-            .ok_text
-            .clone()
-            .unwrap_or_else(|| t!("Dialog.ok").into());
+        self.ok_button(|button| button)
+    }
 
+    pub(crate) fn render_cancel(&self, _: &mut Window, cx: &mut App) -> AnyElement {
+        self.cancel_button(|button| button, cx)
+    }
+
+    // SparkCommander patch: the labels, and the buttons as `style` makes them
+    // (an alert's on macOS).
+    pub(crate) fn ok_label(&self) -> SharedString {
+        self.ok_text.clone().unwrap_or_else(|| t!("Dialog.ok").into())
+    }
+
+    pub(crate) fn cancel_label(&self, cx: &App) -> SharedString {
+        self.cancel_text
+            .clone()
+            .or_else(|| cx.try_global::<CancelLabel>().map(|label| (label.0)()))
+            .unwrap_or_else(|| t!("Dialog.cancel").into())
+    }
+
+    pub(crate) fn ok_button(&self, style: impl FnOnce(Button) -> Button) -> AnyElement {
         DialogButton {
             anchor_key: "dialog-ok-anchor",
-            button: Button::new("ok")
-                .label(ok_text)
-                .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary)),
+            button: style(
+                Button::new("ok")
+                    .label(self.ok_label())
+                    .with_variant(self.ok_variant.unwrap_or(ButtonVariant::Primary)),
+            ),
             action: Rc::new(Confirm { secondary: false }),
         }
         .into_any_element()
     }
 
-    pub(crate) fn render_cancel(&self, _: &mut Window, _: &mut App) -> AnyElement {
-        let cancel_text = self
-            .cancel_text
-            .clone()
-            .unwrap_or_else(|| t!("Dialog.cancel").into());
-
+    pub(crate) fn cancel_button(&self, style: impl FnOnce(Button) -> Button, cx: &App) -> AnyElement {
         DialogButton {
             anchor_key: "dialog-cancel-anchor",
-            button: Button::new("cancel")
-                .label(cancel_text)
-                .with_variant(self.cancel_variant.unwrap_or_default()),
+            button: style(
+                Button::new("cancel")
+                    .label(self.cancel_label(cx))
+                    .with_variant(self.cancel_variant.unwrap_or_default()),
+            ),
             action: Rc::new(Cancel),
         }
         .into_any_element()
     }
 }
+
+/// SparkCommander patch: the default Cancel button's label in the app's
+/// language; GPUI Kit's own is in a few.
+#[derive(Clone, Copy)]
+pub struct CancelLabel(pub fn() -> SharedString);
+
+impl gpui::Global for CancelLabel {}
+
+/// SparkCommander patch: the default OK button before Cancel, as Windows and
+/// KDE have them; without it, after, as macOS and GTK.
+#[derive(Clone, Copy)]
+pub struct MainButtonFirst;
+
+impl gpui::Global for MainButtonFirst {}
 
 /// A default dialog button: activating it dispatches `action` on the dialog
 /// it sits in, whatever holds focus at that moment.
@@ -205,6 +256,8 @@ pub(crate) struct DialogProps {
     width: Pixels,
     max_width: Option<Pixels>,
     margin_top: Option<Pixels>,
+    // SparkCommander patch: where the dialog opens centred.
+    center_over: Option<Bounds<Pixels>>,
     close_button: bool,
 
     overlay: bool,
@@ -218,6 +271,7 @@ impl Default for DialogProps {
     fn default() -> Self {
         Self {
             margin_top: None,
+            center_over: None,
             width: px(448.),
             max_width: None,
             overlay: true,
@@ -225,7 +279,8 @@ impl Default for DialogProps {
             overlay_visible: false,
             close_button: true,
             overlay_closable: true,
-            entrance: DialogEntrance::default(),
+            // SparkCommander patch: a dialog fades in where it opens, without sliding.
+            entrance: DialogEntrance::Fade,
         }
     }
 }
@@ -327,7 +382,143 @@ pub(crate) fn overlay_color(overlay: bool, cx: &App) -> Hsla {
     cx.theme().overlay
 }
 
-fn dialog_shadow(delta: f32) -> Vec<BoxShadow> {
+/// SparkCommander patch: AppKit's red close button, grey while the window
+/// is not in front, its cross shown under the pointer.
+fn mac_close_button(button: gpui_base::Button, mac: crate::MacControls, active: bool) -> impl IntoElement {
+    let (fill, rim) = match active {
+        true => (gpui::rgb(0xff5f57).into(), gpui::rgb(0xe0443e).into()),
+        false => (mac.well, mac.well),
+    };
+    button
+        .group("dialog-close")
+        .size(px(14.))
+        .rounded_full()
+        .bg(fill)
+        .border(px(0.5))
+        .border_color(rim)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .opacity(0.)
+                .group_hover("dialog-close", |this| this.opacity(1.))
+                .child(crate::Icon::new(IconName::Close).size(px(10.)).text_color(gpui::black().opacity(0.55))),
+        )
+}
+
+/// SparkCommander patch: the desktop's close button in the title bar, see `WindowClose`.
+/// SparkCommander patch: over the app's own caption (minimize, maximize, close in
+/// 46 px cells), Windows taking their clicks; drawn again under the pointer.
+fn caption_buttons(height: Pixels, maximized: bool, cx: &App) -> impl IntoElement {
+    let dark = cx.theme().mode.is_dark();
+    let shade = hsla(0., 0., if dark { 1. } else { 0. }, if dark { 0.06 } else { 0.04 });
+    let ink = cx.theme().foreground;
+    let cell = |id: &'static str, area: WindowControlArea, glyph: &'static str, fill: Hsla, text: Hsla| {
+        div()
+            .id(id)
+            // Not the drag area under it: Windows takes the first area under the pointer.
+            .occlude()
+            .w(px(46.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(area)
+            .text_color(gpui::transparent_black())
+            .hover(move |style| style.bg(fill).text_color(text))
+            .child(div().font_family("Segoe MDL2 Assets").text_size(px(10.)).child(glyph))
+    };
+    crate::h_flex()
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(height)
+        .child(cell("smoke-minimize", WindowControlArea::Min, "\u{E921}", shade, ink))
+        .child(cell("smoke-maximize", WindowControlArea::Max, if maximized { "\u{E923}" } else { "\u{E922}" }, shade, ink))
+        .child(cell("smoke-close", WindowControlArea::Close, "\u{E8BB}", gpui::rgb(0xe81123).into(), gpui::white()))
+}
+
+fn window_close_button(close: gpui_base::DialogClose, frame: crate::DialogFrame, band: Pixels, corner: Pixels) -> gpui_base::DialogClose {
+    let red = |dark: u32| -> Hsla { gpui::rgb(dark).into() };
+    let cross = |size: f32| crate::Icon::new(IconName::Close).size(px(size));
+    match frame.close {
+        // Breeze's: a cross, a red circle under it under the pointer, the cross white then.
+        crate::WindowClose::Breeze => close.top((band - px(20.)) / 2.).right(px(6.)).trigger(move |button| {
+            button
+                .group("dialog-close")
+                .size(px(20.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |this| this.bg(red(0xda4453)))
+                .child(div().group_hover("dialog-close", |this| this.text_color(gpui::white())).child(cross(12.)))
+        }),
+        // Klassy's: a cross, white on a red rounded cell (60%) of the title bar's height under the pointer.
+        crate::WindowClose::Klassy => close.top(px(3.)).right(px(3.)).trigger(move |button| {
+            button
+                .group("dialog-close")
+                .w(px(36.))
+                .h(band - px(6.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |this| this.bg(red(0xda4453).opacity(0.6)))
+                .child(div().group_hover("dialog-close", |this| this.text_color(gpui::white())).child(cross(14.)))
+        }),
+        // Another KDE decoration's: a cross on a faint cell under the pointer.
+        crate::WindowClose::Plain => close.top(px(3.)).right(px(3.)).trigger(move |button| {
+            let ink = frame.text[0];
+            button
+                .w(px(30.))
+                .h(band - px(6.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |this| this.bg(ink.opacity(0.12)))
+                .child(cross(14.))
+        }),
+        // GNOME's: a cross on a faint circle, darker under the pointer.
+        crate::WindowClose::Adwaita => close.top((band - px(24.)) / 2.).right(px(9.)).trigger(move |button| {
+            let ink = frame.text[0];
+            button
+                .size(px(24.))
+                .rounded_full()
+                .bg(ink.opacity(0.1))
+                .hover(move |this| this.bg(ink.opacity(0.15)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(cross(14.))
+        }),
+        // Windows 11's: a 46 px cell of the title bar's height, red under the pointer.
+        crate::WindowClose::Fluent => close.top_0().right_0().trigger(move |button| {
+            button
+                .group("dialog-close")
+                .w(px(46.))
+                .h(band)
+                .rounded_tr(corner - px(1.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |this| this.bg(red(0xc42b1c)))
+                .child(div().group_hover("dialog-close", |this| this.text_color(gpui::white())).child(cross(14.)))
+        }),
+    }
+}
+
+/// SparkCommander patch: an AppKit alert's has a line around it, `edge`.
+fn dialog_shadow(delta: f32, edge: Option<Hsla>) -> Vec<BoxShadow> {
+    let edge = edge.map(|color| BoxShadow {
+        color: color.opacity(color.a * delta),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(0.5),
+        inset: false,
+    });
     vec![
         BoxShadow {
             color: hsla(0., 0., 0., 0.1 * delta),
@@ -344,6 +535,9 @@ fn dialog_shadow(delta: f32) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+    .into_iter()
+    .chain(edge)
+    .collect()
 }
 
 impl Dialog {
@@ -475,6 +669,13 @@ impl Dialog {
         self
     }
 
+    /// SparkCommander patch: opens the dialog centred over `bounds`, in window
+    /// coordinates, instead of at `margin_top`.
+    pub fn center_over(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.props.center_over = Some(bounds);
+        self
+    }
+
     /// Sets the width of the dialog, defaults to 448px.
     ///
     /// The dialog is never wider than the viewport minus a margin on each side.
@@ -598,6 +799,13 @@ impl RenderOnce for Dialog {
 
         let layer_ix = self.layer_ix;
         let selection_scope = self.selection_scope;
+        // SparkCommander patch: where the dialog was moved to.
+        let moving = window
+            .use_keyed_state(("dialog-move", layer_ix), cx, |_, _| {
+                Rc::new(DialogMove::default())
+            })
+            .read(cx)
+            .clone();
         let on_close = self.button_props.close_handler();
         let on_ok = self.button_props.ok_handler();
         let on_cancel = self.button_props.cancel_handler();
@@ -632,7 +840,64 @@ impl RenderOnce for Dialog {
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
 
-        let mut paddings = Edges::all(px(16.));
+        // SparkCommander patch: moved, the dialog stays where it was put; else centred
+        // over `center_over`, else at `margin_top` where given, else in the middle.
+        let placed = moving.origin.get().is_some() || self.props.center_over.is_some();
+        let (anchor, position) = match (moving.origin.get(), self.props.center_over, self.props.margin_top) {
+            (Some(origin), _, _) => (Anchor::TopLeft, origin),
+            (None, Some(over), _) => (
+                Anchor::LeftCenter,
+                point(over.center().x - width / 2., over.center().y),
+            ),
+            (None, None, Some(_)) => (
+                Anchor::TopLeft,
+                point(window_paddings.left + x, window_paddings.top + y),
+            ),
+            (None, None, None) => (
+                Anchor::LeftCenter,
+                point(window_paddings.left + x, window_paddings.top + view_size.height / 2. + layer_offset),
+            ),
+        };
+        let laid_out = moving.clone();
+        let has_title = self.title.is_some();
+        let has_footer = self.footer.is_some();
+        // SparkCommander patch: a content dialog's bottom padding inside its body, which the app's button band covers.
+        let body_pads = !has_footer && !self.children.is_empty();
+        // SparkCommander patch: AppKit's window, see `MacControls`: 16 px corners,
+        // a 32 px title bar of the dialog's colour, the close button on the left.
+        let mac = cx
+            .try_global::<crate::MacControls>()
+            .copied()
+            .filter(|_| !cx.has_global::<crate::NativeControls>());
+        // SparkCommander patch: WinUI's ContentDialog's buttons, see `NativeControls::command_bar`.
+        let command_bar = cx.try_global::<crate::NativeControls>().and_then(|native| native.command_bar);
+        // SparkCommander patch: the desktop's window title bar, see `NativeControls::dialog_frame`.
+        let frame = cx.try_global::<crate::NativeControls>().and_then(|native| native.dialog_frame).filter(|_| mac.is_none());
+        // SparkCommander patch: Windows' as WinUI's ContentDialog: no title bar.
+        let content_dialog = frame.is_some_and(|frame| frame.close == crate::WindowClose::Fluent);
+        // SparkCommander patch: the title a heading over the content everywhere; a band stays untitled.
+        let heading = self.title.take();
+        let icon = frame
+            .filter(|frame| frame.icon)
+            .and_then(|_| cx.try_global::<crate::AlertIcon>())
+            .map(|icon| icon.0.clone());
+        let band = match (mac, frame) {
+            (Some(_), _) => px(32.),
+            (None, Some(frame)) => frame.height,
+            (None, None) => px(TITLE_BAND_HEIGHT),
+        };
+        // An alert's, 24 px corners, in its own fill and rim; see `AlertDialog`.
+        let alert = mac.filter(|_| matches!(self.base, Some(BaseDialogRoot::AlertDialog(_))));
+        let edge = alert.map(|mac| mac.alert_edge);
+        let corner = match (alert, mac) {
+            (Some(_), _) => px(24.),
+            (None, Some(_)) => px(16.),
+            (None, None) if content_dialog => px(8.),
+            (None, None) => cx.theme().radius_lg,
+        };
+        let active = window.is_window_active();
+
+        let mut paddings = Edges::all(if content_dialog { px(24.) } else { px(16.) });
         if let Some(pl) = self.style.padding.left {
             paddings.left = pl.to_pixels(base_size, rem_size);
         }
@@ -686,15 +951,17 @@ impl RenderOnce for Dialog {
                             .close_on_backdrop_press(self.props.overlay_closable)
                             .dismiss_below_y(TITLE_BAR_HEIGHT)
                             .when(self.props.overlay, |this| {
-                                this.backdrop(
-                                    div()
-                                        .absolute()
-                                        .size_full()
-                                        .window_control_area(WindowControlArea::Drag)
-                                        .when(self.props.overlay_visible, |overlay| {
-                                            overlay.bg(overlay_color(true, cx))
-                                        }),
-                                )
+                                let smoke = div()
+                                    .absolute()
+                                    .size_full()
+                                    .window_control_area(WindowControlArea::Drag)
+                                    .when(self.props.overlay_visible, |overlay| {
+                                        // WinUI's SmokeFillColorDefault.
+                                        overlay.bg(if content_dialog { hsla(0., 0., 0., 0.3) } else { overlay_color(true, cx) })
+                                    });
+                                // SparkCommander patch: the window's caption buttons work under it, as WinUI's.
+                                let buttons = content_dialog.then(|| caption_buttons(band, window.is_maximized(), cx));
+                                this.backdrop(div().absolute().size_full().child(smoke).children(buttons))
                             })
                             .on_ok(move |event, window, cx| on_ok(event, window, cx))
                             .on_cancel(move |event, window, cx| on_cancel(event, window, cx))
@@ -708,48 +975,116 @@ impl RenderOnce for Dialog {
                             })
                             .popup(
                                 gpui_base::Positioner::corner(
-                                    Anchor::TopLeft,
-                                    point(window_paddings.left + x, window_paddings.top + y),
+                                    // SparkCommander patch: see `moving`.
+                                    anchor, position,
                                 )
+                                .on_position(move |resolved| {
+                                    laid_out.laid_out.set(resolved.bounds.origin)
+                                })
                                 .margin(margin)
                                 .child(
                                     v_flex()
                                         .id(layer_ix)
                                         .test_support()
                                         .debug_selector(move || format!("dialog-{layer_ix}"))
-                                        .bg(cx.theme().tokens.background)
+                                        .bg(alert.map_or(cx.theme().tokens.background, |mac| mac.alert.into()))
                                         .border_1()
-                                        .border_color(cx.theme().border)
-                                        .rounded(cx.theme().radius_lg)
+                                        .border_color(match (alert, mac) {
+                                            (Some(mac), _) => mac.alert_rim,
+                                            (None, Some(mac)) => mac.window_frame,
+                                            // SparkCommander patch: the decoration's outline, focused.
+                                            (None, None) => frame
+                                                .and_then(|frame| frame.outline)
+                                                .filter(|_| active)
+                                                .unwrap_or(cx.theme().border),
+                                        })
+                                        .rounded(corner)
                                         .min_h_24()
                                         .pt(paddings.top)
                                         .pb(paddings.bottom)
                                         .gap(paddings.top.max(px(8.)))
                                         .refine_style(&self.style)
+                                        // SparkCommander patch: the title's band is at the top.
+                                        .when(has_title && !content_dialog, |this| this.pt_0())
                                         .px_0()
                                         .occlude()
                                         .w(width)
                                         .when_some(self.props.max_width, |this, w| this.max_w(w))
                                         .max_h(max_height)
+                                        // SparkCommander patch: the title is in a band, which
+                                        // shows where the dialog is moved by.
+                                        .when(has_title && !content_dialog, |this| {
+                                            let moving = moving.clone();
+                                            let theme = cx.theme();
+                                            this.child(
+                                                div()
+                                                    .id("dialog-move")
+                                                    .flex_none()
+                                                    .h(band)
+                                                    .flex()
+                                                    .items_center()
+                                                    .pl(paddings.left)
+                                                    .pr(paddings.right + px(28.))
+                                                    .map(|this| match (mac, frame) {
+                                                        (Some(_), _) => this.pl(px(36.)).pr(paddings.right),
+                                                        (None, Some(frame)) => {
+                                                            let this = this.bg(frame.fill[usize::from(!active)]).text_color(frame.text[usize::from(!active)]);
+                                                            match frame.close {
+                                                                crate::WindowClose::Fluent => this.pl(px(12.)).pr(px(46.)),
+                                                                // Clear of the close button on both sides, so the title is centred.
+                                                                _ => this.px(band),
+                                                            }
+                                                        }
+                                                        (None, None) => this.bg(theme.muted).border_b_1().border_color(theme.border),
+                                                    })
+                                                    .rounded_t(corner - px(1.))
+                                                    // SparkCommander patch: the app's icon at the left, as KWin's.
+                                                    .when_some(icon.clone(), |this, icon| {
+                                                        this.relative().child(
+                                                            gpui::img(icon)
+                                                                .absolute()
+                                                                .left(px(8.))
+                                                                .top((band - px(16.)) / 2.)
+                                                                .size(px(16.)),
+                                                        )
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        move |event: &MouseDownEvent, window, _| {
+                                                            moving.grab.set(Some(
+                                                                event.position
+                                                                    - moving.laid_out.get(),
+                                                            ));
+                                                            window.refresh();
+                                                        },
+                                                    ),
+                                            )
+                                        })
+                                        .when(moving.grab.get().is_some(), |this| {
+                                            this.child(move_listener(moving.clone()))
+                                        })
                                         .child(
                                             v_flex()
                                                 .flex_1()
                                                 .overflow_hidden()
                                                 .gap_y_2()
+                                                .when_some(heading, |this, heading| {
+                                                    this.child(
+                                                        div()
+                                                            .pl(paddings.left)
+                                                            .pr(paddings.right)
+                                                            .mb_1()
+                                                            .text_xl()
+                                                            .font_semibold()
+                                                            .child(heading),
+                                                    )
+                                                })
                                                 .when_some(self.header, |this, header| {
                                                     this.child(
                                                         div()
                                                             .pl(paddings.left)
                                                             .pr(paddings.right)
                                                             .child(header),
-                                                    )
-                                                })
-                                                .when_some(self.title, |this, title| {
-                                                    this.child(
-                                                        DialogTitle::new()
-                                                            .pl(paddings.left)
-                                                            .pr(paddings.right)
-                                                            .child(title),
                                                     )
                                                 })
                                                 .when_some(self.content_builder, |this, builder| {
@@ -771,6 +1106,7 @@ impl RenderOnce for Dialog {
                                                                 .overflow_y_scrollbar()
                                                                 .pl(paddings.left)
                                                                 .pr(paddings.right)
+                                                                .when(command_bar.is_some() && body_pads, |this| this.pb(paddings.bottom))
                                                                 .children(self.children),
                                                         ),
                                                     )
@@ -781,24 +1117,40 @@ impl RenderOnce for Dialog {
                                                 div()
                                                     .pl(paddings.left)
                                                     .pr(paddings.right)
+                                                    .when_some(command_bar, |this, fill| {
+                                                        this.py(paddings.bottom)
+                                                            .bg(fill)
+                                                            .border_t_1()
+                                                            .border_color(cx.theme().border)
+                                                            .rounded_b(corner - px(1.))
+                                                    })
                                                     .child(footer),
                                             )
                                         })
-                                        .children(self.props.close_button.then(|| {
-                                            let top = (paddings.top - px(10.)).max(px(8.));
+                                        .when(command_bar.is_some() && (has_footer || body_pads), |this| this.pb_0())
+                                        .children((self.props.close_button && !content_dialog).then(|| {
+                                            // SparkCommander patch: in the middle of the title's band.
+                                            let top = if has_title {
+                                                (band - px(24.)) / 2.
+                                            } else {
+                                                (paddings.top - px(10.)).max(px(8.))
+                                            };
                                             let right = (paddings.right - px(10.)).max(px(8.));
 
-                                            gpui_base::DialogClose::new()
-                                                .absolute()
-                                                .top(top)
-                                                .right(right)
-                                                .trigger(|button| {
+                                            let close = gpui_base::DialogClose::new().absolute();
+                                            match (mac, frame.filter(|_| has_title)) {
+                                                (Some(mac), _) => close.top((band - px(14.)) / 2.).left(px(11.)).trigger(|button| {
+                                                    mac_close_button(button, mac, active)
+                                                }),
+                                                (None, Some(frame)) => window_close_button(close, frame, band, corner),
+                                                (None, None) => close.top(top).right(right).trigger(|button| {
                                                     Button::new("close")
                                                         .with_base(button)
                                                         .small()
                                                         .ghost()
                                                         .icon(IconName::Close)
-                                                })
+                                                }),
+                                            }
                                         }))
                                         .map(|surface| {
                                             if animated {
@@ -806,15 +1158,15 @@ impl RenderOnce for Dialog {
                                                     .with_animation(
                                                         "slide-down-shadow",
                                                         animation.clone(),
-                                                        |surface, delta| {
-                                                            surface.shadow(dialog_shadow(delta))
+                                                        move |surface, delta| {
+                                                            surface.shadow(dialog_shadow(delta, edge))
                                                         },
                                                     )
                                                     .text_selection_scope(selection_scope)
                                                     .into_any_element()
                                             } else {
                                                 surface
-                                                    .shadow(dialog_shadow(1.))
+                                                    .shadow(dialog_shadow(1., edge))
                                                     .text_selection_scope(selection_scope)
                                                     .into_any_element()
                                             }
@@ -841,7 +1193,8 @@ impl RenderOnce for Dialog {
                                         }),
                                 )
                                 .map(|positioner| {
-                                    if animated && entrance == DialogEntrance::SlideDown {
+                                    if animated && entrance == DialogEntrance::SlideDown && !placed
+                                    {
                                         positioner
                                             .with_animation(
                                                 "slide-down",
@@ -874,6 +1227,38 @@ impl RenderOnce for Dialog {
             )
             .into_any_element()
     }
+}
+
+/// SparkCommander patch: follows the mouse anywhere in the window while the dialog is
+/// held by its title.
+fn move_listener(moving: Rc<DialogMove>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let follow = moving.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                match (follow.grab.get(), event.pressed_button) {
+                    (Some(grab), Some(MouseButton::Left)) => {
+                        follow.origin.set(Some(event.position - grab));
+                        window.refresh();
+                    }
+                    _ => follow.grab.set(None),
+                }
+            });
+            let release = moving.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture {
+                    release.grab.set(None);
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 #[cfg(test)]

@@ -1,3 +1,7 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): the completion
+// menu is as wide as the editor's configured width. Changes are marked
+// "SparkCommander patch".
+
 use std::rc::Rc;
 
 use gpui::{
@@ -389,8 +393,9 @@ impl Render for CompletionMenu {
                     .child(
                         editor_popover("completion-menu", cx)
                             .test_support()
-                            .max_w(max_width)
-                            .min_w(px(120.))
+                            // SparkCommander patch: a fixed width; the list keeps the
+                            // width it measured for the first items.
+                            .w(max_width)
                             .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
                     )
                     .when_some(selected_documentation, |this, documentation| {

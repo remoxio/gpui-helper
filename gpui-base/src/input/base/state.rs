@@ -1,3 +1,7 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): moving and deleting
+// by words takes a word as code has it, so `.` between names is a stop; the
+// app can fold and unfold lines. Changes are marked "SparkCommander patch".
+
 //! A text input field that allows the user to enter text.
 //!
 //! Based on the `Input` example from the `gpui` crate.
@@ -17,7 +21,6 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use sum_tree::Bias;
-use unicode_segmentation::*;
 
 use super::{
     DiagnosticSet, DisplayMap, InputContextMenuCapabilities, InputEditorStyle,
@@ -1571,10 +1574,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         // FIXME: Avoid to_string
         let left_part = self.text.slice(0..offset).to_string();
 
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
-            .rfind(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        // SparkCommander patch: past the spaces before it, the run of characters of one
+        // kind; `.` between names stops at each name.
+        let mut chars = left_part.char_indices().rev().peekable();
+        let mut target = offset;
+        while let Some((ix, _)) = chars.next_if(|(_, c)| c.is_whitespace()) {
+            target = ix;
+        }
+        if let Some(&(_, first)) = chars.peek() {
+            let kind = word_kind(first);
+            while let Some((ix, _)) = chars.next_if(|(_, c)| word_kind(*c) == kind) {
+                target = ix;
+            }
+        }
         self.token_boundary(target, Bias::Left)
     }
 
@@ -1588,10 +1600,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
         let right_part = self.text.slice(offset..self.text.len()).to_string();
 
-        let target = UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
-            .find(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, s)| offset + i + s.len())
-            .unwrap_or(self.text.len());
+        // SparkCommander patch: see `previous_start_of_word_at`.
+        let mut chars = right_part.char_indices().peekable();
+        let mut target = offset;
+        while let Some((ix, c)) = chars.next_if(|(_, c)| c.is_whitespace()) {
+            target = offset + ix + c.len_utf8();
+        }
+        if let Some(&(_, first)) = chars.peek() {
+            let kind = word_kind(first);
+            while let Some((ix, c)) = chars.next_if(|(_, c)| word_kind(*c) == kind) {
+                target = offset + ix + c.len_utf8();
+            }
+        }
         self.token_boundary(target, Bias::Right)
     }
 
@@ -4761,6 +4781,16 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
     }
 }
 
+/// SparkCommander patch: what a word is made of: letters, digits and `_`, or else
+/// marks; a space is neither.
+fn word_kind(c: char) -> u8 {
+    match c {
+        c if c.is_whitespace() => 0,
+        c if c.is_alphanumeric() || c == '_' => 1,
+        _ => 2,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5402,6 +5432,26 @@ mod tests {
                     assert_eq!(exit_b.token().id().as_ref(), "b");
                     assert!(state.token_hover(0, bounds, false, None).is_none());
                     assert!(state.reconcile_token_hover().is_none());
+                });
+            })
+            .unwrap();
+    }
+
+    /// SparkCommander patch: `.` between names stops a move by words at each name.
+    #[gpui::test]
+    fn test_word_moves_stop_at_dots(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.default_value("SELECT * from base.Beallitas"));
+        view.window_handle
+            .update(cx, |_, _, cx| {
+                view.input.update(cx, |state, _| {
+                    assert_eq!(state.previous_start_of_word_at(28), 19);
+                    assert_eq!(state.previous_start_of_word_at(19), 18);
+                    assert_eq!(state.previous_start_of_word_at(18), 14);
+                    assert_eq!(state.previous_start_of_word_at(14), 9);
+                    assert_eq!(state.next_end_of_word_at(9), 13);
+                    assert_eq!(state.next_end_of_word_at(13), 18);
+                    assert_eq!(state.next_end_of_word_at(18), 19);
+                    assert_eq!(state.next_end_of_word_at(19), 28);
                 });
             })
             .unwrap();
@@ -11260,6 +11310,32 @@ impl InputBaseState<crate::input::EditorMode> {
     /// only the outermost would leave the position hidden.
     ///
     /// Returns whether any fold was opened.
+    /// SparkCommander patch: folds, or unfolds, the fold candidate starting at
+    /// `start_line`, as its gutter icon does.
+    pub fn set_folded(&mut self, start_line: usize, folded: bool, cx: &mut Context<Self>) {
+        self.display_map.set_folded(start_line, folded);
+        cx.notify();
+    }
+
+    /// SparkCommander patch: whether the fold starting at `start_line` is folded.
+    pub fn is_folded(&self, start_line: usize) -> bool {
+        self.display_map.is_folded_at(start_line)
+    }
+
+    /// SparkCommander patch: opens every fold, keeping the candidates.
+    pub fn unfold_all(&mut self, cx: &mut Context<Self>) {
+        let folded: Vec<usize> = self
+            .display_map
+            .folded_ranges()
+            .iter()
+            .map(|fold| fold.start_line)
+            .collect();
+        for start_line in folded {
+            self.display_map.set_folded(start_line, false);
+        }
+        cx.notify();
+    }
+
     pub fn unfold_at(&mut self, position: impl Into<Position>, cx: &mut Context<Self>) -> bool {
         let offset = self.text.position_to_offset(&position.into());
         let line = self.text.offset_to_point(offset).row;

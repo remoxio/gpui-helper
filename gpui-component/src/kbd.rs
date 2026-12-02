@@ -1,3 +1,8 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): a binding of
+// several keystrokes shows them all. Changes are marked "SparkCommander patch".
+// Modified for SparkCommander: numpad keys show as "Num +", "Num -", "Num *"
+// and "Num /". Changes are marked "SparkCommander patch".
+
 use gpui::{
     Action, AsKeystroke, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding,
     KeyContext, Keystroke, ParentElement as _, RenderOnce, StyleRefinement, Styled, Window, div,
@@ -11,6 +16,8 @@ use crate::{ActiveTheme, StyledExt};
 pub struct Kbd {
     style: StyleRefinement,
     stroke: Keystroke,
+    /// SparkCommander patch: the keystrokes after the first, of a chord as Ctrl+K, Ctrl+0.
+    then: Vec<Keystroke>,
     appearance: bool,
     outline: bool,
 }
@@ -20,6 +27,7 @@ impl From<Keystroke> for Kbd {
         Self {
             style: StyleRefinement::default(),
             stroke,
+            then: Vec::new(),
             appearance: true,
             outline: false,
         }
@@ -32,6 +40,7 @@ impl Kbd {
         Self {
             style: StyleRefinement::default(),
             stroke,
+            then: Vec::new(),
             appearance: true,
             outline: false,
         }
@@ -94,8 +103,27 @@ impl Kbd {
     }
 
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
-        let key = binding.keystrokes().first()?;
-        Some(Self::new(key.as_keystroke().clone()))
+        let mut strokes = binding
+            .keystrokes()
+            .iter()
+            .map(|stroke| stroke.as_keystroke().clone());
+        let mut kbd = Self::new(strokes.next()?);
+        // SparkCommander patch: the rest of a chord too.
+        kbd.then = strokes.collect();
+        Some(kbd)
+    }
+
+    /// SparkCommander patch: every keystroke, a chord's separated as the platform writes it.
+    fn text(&self) -> String {
+        #[cfg(target_os = "macos")]
+        const BETWEEN: &str = " ";
+        #[cfg(not(target_os = "macos"))]
+        const BETWEEN: &str = ", ";
+        std::iter::once(&self.stroke)
+            .chain(&self.then)
+            .map(Self::format)
+            .collect::<Vec<_>>()
+            .join(BETWEEN)
     }
 
     /// Return the Platform specific keybinding string by KeyStroke
@@ -200,6 +228,11 @@ impl Kbd {
             "down" => keys.push('↓'),
             #[cfg(not(target_os = "macos"))]
             "down" => keys.push_str("Down"),
+            // SparkCommander patch: GPUI names the numpad's keys by their operation.
+            "add" => keys.push_str("Num +"),
+            "subtract" => keys.push_str("Num -"),
+            "multiply" => keys.push_str("Num *"),
+            "divide" => keys.push_str("Num /"),
             _ => {
                 if key_str.len() == 1 {
                     keys.push_str(&key_str.to_uppercase());
@@ -232,7 +265,7 @@ impl Styled for Kbd {
 impl RenderOnce for Kbd {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
         if !self.appearance {
-            return Self::format(&self.stroke).into_any_element();
+            return self.text().into_any_element();
         }
 
         div()
@@ -256,7 +289,7 @@ impl RenderOnce for Kbd {
             .whitespace_normal()
             .flex_shrink_0()
             .refine_style(&self.style)
-            .child(Self::format(&self.stroke))
+            .child(self.text())
             .into_any_element()
     }
 }

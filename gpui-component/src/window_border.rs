@@ -1,3 +1,6 @@
+// Modified for SparkCommander (Apache-2.0, section 4b): the desktop's window corners;
+// none of its own where the compositor frames the window (`CompositorFrame`). Changes are
+// marked "SparkCommander patch".
 // From:
 // https://github.com/zed-industries/zed/blob/56daba28d40301ee4c05546fadb691d070b7b2b6/crates/gpui/examples/window_shadow.rs
 use gpui::{
@@ -20,6 +23,49 @@ const RESIZE_HIT_SIZE: Pixels = px(4.0);
 /// radius here would round the frame itself but leave child backgrounds visible in the
 /// corners, so keep the generic window wrapper square until rounded content masks exist.
 pub(crate) const BORDER_RADIUS: Pixels = px(0.0);
+
+/// SparkCommander patch: the top corners' radius of a window drawing its own
+/// frame, as the desktop's theme rounds them. The root surface and a title bar
+/// round theirs with `top_corners`, so no background shows past the curve.
+pub struct WindowCornerRadius(pub Pixels);
+
+impl gpui::Global for WindowCornerRadius {}
+
+/// SparkCommander patch: the compositor frames, rounds and shadows a window drawing its own
+/// title bar (COSMIC's): no border or shadow of its own, its whole surface the window.
+pub struct CompositorFrame;
+
+impl gpui::Global for CompositorFrame {}
+
+/// SparkCommander patch: the window's top-left and top-right radius now; none
+/// on a side tiled or maximized, or framed by the system.
+pub fn top_corners(window: &Window, cx: &App) -> (Pixels, Pixels) {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return (px(0.0), px(0.0));
+    };
+    // SparkCommander patch: see `CompositorFrame`.
+    if cx.has_global::<CompositorFrame>() {
+        return (px(0.0), px(0.0));
+    }
+    let radius = cx.try_global::<WindowCornerRadius>().map_or(BORDER_RADIUS, |radius| radius.0);
+    let round = |tiled: bool| if tiling.top || tiled { px(0.0) } else { radius };
+    (round(tiling.left), round(tiling.right))
+}
+
+/// SparkCommander patch: the bottom-left and bottom-right radius, as `top_corners`
+/// (GNOME's windows are round all round); a window's bottom-most parts round theirs.
+pub fn bottom_corners(window: &Window, cx: &App) -> (Pixels, Pixels) {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return (px(0.0), px(0.0));
+    };
+    // SparkCommander patch: see `CompositorFrame`.
+    if cx.has_global::<CompositorFrame>() {
+        return (px(0.0), px(0.0));
+    }
+    let radius = cx.try_global::<WindowCornerRadius>().map_or(BORDER_RADIUS, |radius| radius.0);
+    let round = |tiled: bool| if tiling.bottom || tiled { px(0.0) } else { radius };
+    (round(tiling.left), round(tiling.right))
+}
 
 /// Create a new window border.
 pub fn window_border() -> WindowBorder {
@@ -131,7 +177,12 @@ impl RenderOnce for WindowBorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let decorations = window.window_decorations();
         let mut children = self.children;
-        if !uses_client_border(decorations) {
+        // SparkCommander patch: see `CompositorFrame`.
+        let framed = uses_client_border(decorations) && cx.has_global::<CompositorFrame>();
+        if framed {
+            window.set_client_inset(px(0.0));
+        }
+        if !uses_client_border(decorations) || framed {
             return match children.len() {
                 1 => children.pop().unwrap(),
                 _ => div().size_full().children(children).into_any_element(),
@@ -155,6 +206,8 @@ impl RenderOnce for WindowBorder {
         window.set_client_inset(platform_inset);
         let window_size = window.window_bounds().get_bounds().size;
         let is_window_active = window.is_window_active();
+        let (top_left, top_right) = top_corners(window, cx);
+        let (bottom_left, bottom_right) = bottom_corners(window, cx);
         let border_color = if cx.theme().is_dark() {
             Hsla {
                 h: 0.,
@@ -177,12 +230,10 @@ impl RenderOnce for WindowBorder {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(!(tiling.top || tiling.right), |div| {
-                div.rounded_tr(BORDER_RADIUS)
-            })
-            .when(!(tiling.top || tiling.left), |div| {
-                div.rounded_tl(BORDER_RADIUS)
-            })
+            .rounded_tr(top_right)
+            .rounded_tl(top_left)
+            .rounded_br(bottom_right)
+            .rounded_bl(bottom_left)
             .when(!tiling.top, |div| div.pt(visual_shadow))
             .when(!tiling.bottom, |div| div.pb(visual_shadow))
             .when(!tiling.left, |div| div.pl(visual_shadow))
@@ -211,12 +262,10 @@ impl RenderOnce for WindowBorder {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
-                    .when(!(tiling.top || tiling.right), |div| {
-                        div.rounded_tr(BORDER_RADIUS)
-                    })
-                    .when(!(tiling.top || tiling.left), |div| {
-                        div.rounded_tl(BORDER_RADIUS)
-                    })
+                    .rounded_tr(top_right)
+                    .rounded_tl(top_left)
+                    .rounded_br(bottom_right)
+                    .rounded_bl(bottom_left)
                     .border_color(border_color)
                     .when(!tiling.top, |div| div.border_t(BORDER_SIZE))
                     .when(!tiling.bottom, |div| div.border_b(BORDER_SIZE))

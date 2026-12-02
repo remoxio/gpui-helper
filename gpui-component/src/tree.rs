@@ -1,3 +1,8 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): a context menu
+// builder gets the menu's context, so it can add submenus; the row renderer
+// decides whether a row looks selected, so an app can select several rows.
+// Changes are marked "SparkCommander patch".
+
 use std::rc::Rc;
 
 use gpui::{
@@ -23,8 +28,10 @@ where
 }
 
 type RenderItem = dyn Fn(usize, &TreeEntry, bool, &mut Window, &mut App) -> ListItem;
+// SparkCommander patch: `Context<PopupMenu>` instead of `Context<TreeState>`; adding a
+// submenu needs the menu's context.
 type ContextMenuBuilder =
-    dyn Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<TreeState>) -> PopupMenu;
+    dyn Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
 /// A styled tree view that preserves the legacy `gpui-component` API while
 /// delegating tree behavior and interaction state to `gpui-base`.
@@ -54,7 +61,8 @@ impl Tree {
     /// Add a context menu to the tree.
     pub fn context_menu<F>(mut self, f: F) -> Self
     where
-        F: Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<TreeState>) -> PopupMenu
+        // SparkCommander patch: the menu's context, see `ContextMenuBuilder`.
+        F: Fn(usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu
             + 'static,
     {
         self.context_menu_builder = Some(Rc::new(f));
@@ -86,9 +94,10 @@ impl RenderOnce for Tree {
                         let id = entry.item().id.clone();
                         let context_menu_builder = context_menu_builder.clone();
                         let context_menu_state = state.clone();
+                        // SparkCommander patch: `render_item` gets the selection and
+                        // sets it; it is not overridden here.
                         let item = render_item(ix, entry, entry_state.is_selected(), window, cx)
                             .disabled(entry.is_disabled())
-                            .selected(entry_state.is_selected())
                             .secondary_selected(entry_state.is_right_clicked());
 
                         div()
@@ -97,17 +106,18 @@ impl RenderOnce for Tree {
                                 let Some(build) = context_menu_builder.as_ref() else {
                                     return menu;
                                 };
-                                context_menu_state.update(cx, |state, cx| {
-                                    let Some(entry) = state
-                                        .entry(ix)
-                                        .filter(|entry| entry.item().id == id)
-                                        .filter(|entry| !entry.is_disabled())
-                                        .cloned()
-                                    else {
-                                        return menu;
-                                    };
-                                    build(ix, &entry, menu, window, cx)
-                                })
+                                // SparkCommander patch: read the entry, then build in the
+                                // menu's context instead of inside a tree update.
+                                let Some(entry) = context_menu_state
+                                    .read(cx)
+                                    .entry(ix)
+                                    .filter(|entry| entry.item().id == id)
+                                    .filter(|entry| !entry.is_disabled())
+                                    .cloned()
+                                else {
+                                    return menu;
+                                };
+                                build(ix, &entry, menu, window, cx)
                             })
                             .into_any_element()
                     })

@@ -197,16 +197,25 @@ pub(crate) fn checkbox_check_icon(
         window,
         cx,
     );
-    let color = if disabled {
-        cx.theme().primary_foreground.opacity(0.5)
-    } else {
-        cx.theme().primary_foreground
+    // SparkCommander patch: the desktop style's mark, see `NativeControls`;
+    // AppKit's, bolder, on the accent, see `MacControls`.
+    let mac = cx.try_global::<crate::MacControls>().copied();
+    let color = match (cx.try_global::<crate::NativeControls>(), mac) {
+        (Some(native), _) => native.mark,
+        (None, Some(mac)) if disabled => mac.disabled_text,
+        (None, Some(mac)) => mac.on_accent,
+        (None, None) => cx.theme().primary_foreground,
     };
+    let color = if disabled && mac.is_none() { color.opacity(0.5) } else { color };
+    // The desktop style's 12 px mark, centred in its box; GNOME's bold, as AppKit's.
+    let native = cx.try_global::<crate::NativeControls>().copied();
+    let inset = native.map_or(px(1.), |native| (native.check_size - native.check_border * 2. - px(12.)) / 2.);
+    let bold = mac.is_some() || native.is_some_and(|native| native.bold);
 
     svg()
         .absolute()
-        .top_px()
-        .left_px()
+        .top(inset)
+        .left(inset)
         .map(|this| match size {
             Size::XSmall => this.size_2(),
             Size::Small => this.size_2p5(),
@@ -214,9 +223,11 @@ pub(crate) fn checkbox_check_icon(
             Size::Large => this.size_3p5(),
             _ => this.size_3(),
         })
+        .when(mac.is_some() || native.is_some(), |this| this.size_3())
         .text_color(color)
-        .when(opacity > 0., |this| {
-            this.path(IconName::Check.path()).opacity(opacity)
+        .when(opacity > 0., |this| match bold {
+            true => this.data(crate::mac::CHECK_MARK).opacity(opacity),
+            false => this.path(IconName::Check.path()).opacity(opacity),
         })
 }
 
@@ -253,7 +264,17 @@ impl RenderOnce for Checkbox {
         let radius = cx.theme().radius.min(px(4.));
         let disabled_text_color = cx.theme().muted_foreground;
         let instance_style = self.style.clone();
+        // SparkCommander patch: see `ToolkitControls`.
+        let qt = cx.try_global::<crate::ToolkitControls>().cloned();
+        // SparkCommander patch: the box and the label's first line centred on each other.
+        let mark = match (cx.try_global::<crate::NativeControls>(), cx.try_global::<crate::MacControls>()) {
+            (Some(native), _) => native.check_size,
+            (None, Some(_)) => px(16.),
+            (None, None) => indicator_size.to_pixels(window.rem_size()),
+        };
+        let (mark_top, label_top) = centred(mark, self.size, window);
         base.role(self.role)
+            .group(crate::toolkit::CHECKBOX)
             .checked(checked)
             .disabled(self.disabled)
             .styles(|styles| {
@@ -296,35 +317,71 @@ impl RenderOnce for Checkbox {
                     .relative()
                     .size(indicator_size)
                     // Center on the first 1.25em line, including when the label wraps.
-                    .when(has_content, |this| this.mt(indicator_size * 0.125))
+                    .when(has_content && qt.is_none(), |this| this.mt(mark_top))
                     .flex_shrink_0()
                     .border_1()
-                    .rounded(radius)
-                    .when(!checked, |this| {
-                        this.bg(cx.theme().input_background())
-                            .when(!self.disabled, |this| this.border_color(unchecked_border))
-                    })
-                    .styles(|styles| {
-                        styles
-                            .checked(|style| {
-                                style
-                                    .border_color(checked_color)
-                                    .bg(cx.theme().tokens.primary)
+                    // SparkCommander patch: the Qt style's box, else the desktop style's, see `ToolkitControls`, `NativeControls`;
+                    // AppKit's, see `MacControls`.
+                    .map(|this| match (&qt, cx.try_global::<crate::NativeControls>().copied(), cx.try_global::<crate::MacControls>().copied()) {
+                        (Some(qt), _, _) => {
+                            let images = &qt.checkbox[checked as usize];
+                            let (width, height) = qt.size(&images.0[crate::toolkit::NORMAL]);
+                            // A box far taller than the line (Materia's, its padding a ripple's room) centred on it.
+                            let line = indicator_size.to_pixels(window.rem_size()) * 1.25;
+                            this.w(width).h(height).border_0().when(has_content && height > line * 1.5, |this| this.mt((line - height) / 2.)).child(crate::toolkit::layers(
+                                crate::toolkit::CHECKBOX,
+                                self.disabled,
+                                |state| crate::toolkit::picture(images.0[state].clone()),
+                            ))
+                        }
+                        (None, None, Some(mac)) => {
+                            let fill = if checked && !self.disabled { mac.accent } else { mac.well };
+                            this.size(px(16.))
+                                .rounded(px(5.))
+                                .border_color(cx.theme().transparent)
+                                .bg(if self.disabled { fill.opacity(0.5) } else { fill })
+                        }
+                        (None, Some(native), _) => {
+                            let (border, fill) = match checked {
+                                true => (native.checked_frame, native.checked_fill),
+                                false => (native.check_frame, native.check_fill),
+                            };
+                            let dim = if self.disabled { 0.5 } else { 1. };
+                            native
+                                .check_frame_width(this.size(native.check_size).rounded(native.check_radius))
+                                .border_color(border.opacity(dim))
+                                .bg(fill.opacity(dim))
+                        }
+                        (None, None, None) => this
+                            .rounded(radius)
+                            .when(!checked, |this| {
+                                this.bg(cx.theme().input_background())
+                                    .when(!self.disabled, |this| this.border_color(unchecked_border))
                             })
-                            .disabled(|style| {
-                                style
-                                    .border_color(disabled_indicator_color)
-                                    .when(checked, |style| style.bg(disabled_indicator_color))
-                            })
+                            .styles(|styles| {
+                                styles
+                                    .checked(|style| {
+                                        style
+                                            .border_color(checked_color)
+                                            .bg(cx.theme().tokens.primary)
+                                    })
+                                    .disabled(|style| {
+                                        style
+                                            .border_color(disabled_indicator_color)
+                                            .when(checked, |style| style.bg(disabled_indicator_color))
+                                    })
+                            }),
                     })
-                    .child(checkbox_check_icon(
-                        self.id,
-                        self.size,
-                        checked,
-                        self.disabled,
-                        window,
-                        cx,
-                    )),
+                    .when(qt.is_none(), |this| {
+                        this.child(checkbox_check_icon(
+                            self.id,
+                            self.size,
+                            checked,
+                            self.disabled,
+                            window,
+                            cx,
+                        ))
+                    }),
             )
             .when(self.label.is_some() || !children.is_empty(), |this| {
                 this.child(
@@ -332,6 +389,7 @@ impl RenderOnce for Checkbox {
                         .flex_1()
                         .overflow_hidden()
                         .line_height(relative(1.25))
+                        .when(qt.is_none(), |this| this.pt(label_top))
                         .gap_1()
                         .map(|this| {
                             if let Some(label) = self.label {
@@ -504,4 +562,18 @@ mod tests {
         assert!(bounds.size.width > px(0.));
         assert!(bounds.size.height > px(0.));
     }
+}
+
+/// SparkCommander patch: how far down a `mark` px circle or box and a label's
+/// first line (1.25 of the text, `size`'s) go to be centred on each other.
+pub(crate) fn centred(mark: gpui::Pixels, size: Size, window: &Window) -> (gpui::Pixels, gpui::Pixels) {
+    let rem = window.rem_size();
+    let text = match size {
+        Size::XSmall => rems(0.75).to_pixels(rem),
+        Size::Large => rem,
+        Size::Size(_) => window.text_style().font_size.to_pixels(rem),
+        _ => rems(0.875).to_pixels(rem),
+    };
+    let line = text * 1.25;
+    (((line - mark) / 2.).max(px(0.)), ((mark - line) / 2.).max(px(0.)))
 }

@@ -9,6 +9,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
+/// SparkCommander patch: the narrowest a macOS tab gets, as Finder's.
+pub(super) const MAC_TAB_MIN: Pixels = px(80.);
+
 /// Tab variants.
 #[derive(Debug, Clone, Default, Copy, PartialEq, Eq, Hash)]
 pub enum TabVariant {
@@ -634,6 +637,106 @@ impl RenderOnce for Tab {
                 hover_style.borders.left = px(0.);
             }
         }
+        // SparkCommander patch: Breeze's document-mode tabs, see `NativeControls`:
+        // the selected one tinted by the selection, the others in the view colour.
+        let native = cx.try_global::<crate::NativeControls>().copied();
+        let breeze = match self.variant {
+            TabVariant::Tab => native.and_then(|native| native.tabs.map(|tabs| (tabs, native.button_text))),
+            _ => None,
+        };
+        if let Some(([selected, others, _], text)) = breeze {
+            normal_style.bg = others.into();
+            normal_style.fg = text;
+            selected_style.bg = selected.into();
+            selected_style.fg = text;
+        }
+        // SparkCommander patch: AppKit's window tabs, see `MacControls`: pills in
+        // the bar's track, the selected one lighter and rimmed.
+        let mac = match self.variant {
+            TabVariant::Tab if breeze.is_none() => cx.try_global::<crate::MacControls>().copied(),
+            _ => None,
+        };
+        let mac_segment = match self.variant {
+            TabVariant::Underline if native.is_none() => cx.try_global::<crate::MacControls>().copied(),
+            _ => None,
+        };
+        if let Some(mac) = mac_segment {
+            let transparent = cx.theme().transparent;
+            for style in [&mut normal_style, &mut hover_style, &mut disabled_style, &mut selected_style] {
+                style.bg = transparent.into();
+                style.inner_bg = transparent.into();
+                style.borders = Edges::default();
+                style.border_color = transparent;
+                style.fg = mac.text;
+            }
+            disabled_style.fg = mac.disabled_text;
+            selected_style.bg = mac.accent.into();
+            selected_style.fg = mac.on_accent;
+        }
+        if let Some(mac) = mac {
+            let transparent = cx.theme().transparent;
+            for style in [&mut normal_style, &mut hover_style, &mut disabled_style] {
+                style.bg = transparent.into();
+                style.borders = Edges::default();
+                style.border_color = transparent;
+            }
+            hover_style.bg = mac.group.into();
+            selected_style.bg = mac.tab.into();
+            selected_style.borders = Edges::all(px(0.5));
+            selected_style.border_color = mac.tab_rim;
+        }
+        // SparkCommander patch: GNOME's (AdwTabBar's), see `NativeControls::tab_pills`.
+        let gnome = match self.variant {
+            TabVariant::Tab if breeze.is_none() => native.and_then(|native| native.tab_pills),
+            _ => None,
+        };
+        if let Some((selected, hover)) = gnome {
+            let transparent = cx.theme().transparent;
+            for style in [&mut normal_style, &mut hover_style, &mut disabled_style, &mut selected_style] {
+                style.bg = transparent.into();
+                style.borders = Edges::default();
+                style.border_color = transparent;
+            }
+            hover_style.bg = hover.into();
+            selected_style.bg = selected.into();
+        }
+        // SparkCommander patch: WinUI's TabView, see `NativeControls::card`: the
+        // selected tab a card in the content's colour, the others flat between dividers.
+        let fluent = match self.variant {
+            TabVariant::Tab if breeze.is_none() => native.and_then(|native| native.card),
+            _ => None,
+        };
+        if let Some((_, rim)) = fluent {
+            let transparent = cx.theme().transparent;
+            for style in [&mut normal_style, &mut hover_style, &mut disabled_style] {
+                style.bg = transparent.into();
+                style.borders = Edges::default();
+                style.border_color = transparent;
+            }
+            hover_style.bg = if cx.theme().mode.is_dark() { gpui::hsla(0., 0., 1., 0.06) } else { gpui::hsla(0., 0., 0., 0.04) }.into();
+            selected_style.bg = cx.theme().background.into();
+            selected_style.borders = Edges { top: px(1.), left: px(1.), right: px(1.), bottom: px(0.) };
+            selected_style.border_color = rim;
+        }
+        // SparkCommander patch: GTK's notebook tabs, see `ToolkitControls::tabs`: the theme's
+        // drawing of each state under the label, in its colours.
+        let gtk = match self.variant {
+            TabVariant::Tab if breeze.is_none() && mac.is_none() && gnome.is_none() && fluent.is_none() => cx
+                .try_global::<crate::ToolkitControls>()
+                .and_then(|controls| controls.tabs.clone().map(|tabs| (controls.scale, tabs))),
+            _ => None,
+        };
+        if let Some((_, tabs)) = &gtk {
+            let transparent = cx.theme().transparent;
+            for style in [&mut normal_style, &mut hover_style, &mut disabled_style, &mut selected_style] {
+                style.bg = transparent.into();
+                style.borders = Edges::default();
+                style.border_color = transparent;
+            }
+            normal_style.fg = tabs.text[0];
+            hover_style.fg = tabs.text[1];
+            selected_style.fg = tabs.text[2];
+        }
         let tab_style = if self.disabled {
             &disabled_style
         } else if self.selected {
@@ -641,12 +744,30 @@ impl RenderOnce for Tab {
         } else {
             &normal_style
         };
-        let radius = self.variant.radius(self.size, cx);
+        let radius = match (mac, mac_segment) {
+            _ if fluent.is_some() || gtk.is_some() => px(0.),
+            _ if gnome.is_some() => px(6.),
+            (Some(_), _) => px(12.),
+            (None, Some(_)) => px(6.),
+            (None, None) => self.variant.radius(self.size, cx),
+        };
         let inner_radius = self.variant.inner_radius(self.size, cx);
-        let inner_paddings = self.variant.inner_paddings(self.size);
+        let inner_paddings = match &gtk {
+            Some((_, tabs)) => Edges { left: tabs.inset, right: tabs.inset, ..Default::default() },
+            None => self.variant.inner_paddings(self.size),
+        };
         let inner_margins = self.variant.inner_margins(self.size);
         let inner_height = self.variant.inner_height(self.size);
-        let height = self.variant.height(self.size);
+        // Breeze's: a 3 px line over 31 px.
+        let height = match (breeze, mac) {
+            _ if gtk.is_some() => gtk.as_ref().map_or(px(0.), |(_, tabs)| tabs.height),
+            _ if fluent.is_some() => px(32.),
+            _ if gnome.is_some() => px(30.),
+            (Some(_), _) => px(34.),
+            (None, Some(_)) => px(24.),
+            (None, None) if mac_segment.is_some() => px(24.),
+            (None, None) => self.variant.height(self.size),
+        };
         let aria_label = self.a11y_label();
 
         let segmented_indicator_active =
@@ -700,6 +821,10 @@ impl RenderOnce for Tab {
         let fg_to = tab_style.fg;
         // Icon-only tabs are fixed-size and exempt from `max_width`.
         let max_width = self.max_width.filter(|_| self.icon.is_none());
+        // SparkCommander patch: macOS's tabs share the bar's width, so a long
+        // label is cut short as a capped one, not widening its tab past the bar;
+        // down to `MAC_TAB_MIN`, as Finder's, and then the bar scrolls.
+        let gives_way = max_width.is_some() || (mac.is_some() || gnome.is_some()) && self.icon.is_none();
 
         let inner_content = h_flex()
             .flex_1()
@@ -712,9 +837,9 @@ impl RenderOnce for Tab {
             .margins(inner_margins)
             // Normally the label decides the tab width, so it never shrinks. With
             // `max_width` it is the one part that gives way.
-            .map(|this| match max_width {
-                Some(_) => this.flex_auto(),
-                None => this.flex_shrink_0(),
+            .map(|this| match gives_way {
+                true => this.flex_auto(),
+                false => this.flex_shrink_0(),
             })
             .map(|this| match self.icon {
                 Some(icon) => this
@@ -727,17 +852,17 @@ impl RenderOnce for Tab {
                     })),
                 None => this
                     .paddings(inner_paddings)
-                    .map(|this| match (self.label, max_width) {
+                    .map(|this| match (self.label, gives_way) {
                         // Text always takes its natural width, so it needs a box
                         // that is allowed to shrink to ellipsize inside of.
-                        (Some(label), Some(_)) => this.child(
+                        (Some(label), true) => this.child(
                             div()
                                 .min_w_0()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(label),
                         ),
-                        (Some(label), None) => this.child(label),
+                        (Some(label), false) => this.child(label),
                         (None, _) => this,
                     })
                     .children(self.children),
@@ -791,9 +916,10 @@ impl RenderOnce for Tab {
             .flex()
             // Wrapping would move the overflow onto a clipped second line instead
             // of letting the label shrink, so a capped tab lays out on one line.
-            .map(|this| match max_width {
-                Some(max_width) => this.flex_nowrap().max_w(max_width),
-                None => this.flex_wrap(),
+            .map(|this| match (max_width, gives_way) {
+                (Some(max_width), _) => this.flex_nowrap().max_w(max_width),
+                (None, true) => this.flex_nowrap().min_w(MAC_TAB_MIN),
+                (None, false) => this.flex_wrap(),
             })
             .gap_1()
             .items_center()
@@ -806,6 +932,8 @@ impl RenderOnce for Tab {
                 _ => this.text_sm(),
             })
             .rounded(radius)
+            .when(fluent.is_some(), |this| this.rounded_t(px(8.)).when(self.selected, |this| this.font_semibold()))
+            .when(mac_segment.is_some(), |this| this.px(px(11.)))
             .when(!self.selected && !self.disabled, |this| {
                 this.text_color(normal_style.fg)
                     .bg(normal_style.bg)
@@ -822,14 +950,26 @@ impl RenderOnce for Tab {
                 if self.selected || self.disabled {
                     return this;
                 }
-                this.text_color(hover_style.fg)
+                let this = this.text_color(hover_style.fg)
                     .bg(hover_style.bg)
                     .border_l(hover_style.borders.left)
                     .border_r(hover_style.borders.right)
                     .border_t(hover_style.borders.top)
                     .border_b(hover_style.borders.bottom)
                     .border_color(hover_style.border_color)
-                    .rounded(radius)
+                    .rounded(radius);
+                match fluent {
+                    Some(_) => this.rounded_t(px(8.)),
+                    None => this,
+                }
+            })
+            // The open tab's drawing, or the normal one's with the hovered one's over it under the pointer.
+            .when_some(gtk.clone(), |this, (scale, tabs)| {
+                let layer = |state: usize| crate::toolkit::slices(scale, tabs.tab[state].clone()).absolute().inset_0();
+                match self.selected {
+                    true => this.child(layer(2)),
+                    false => this.child(layer(0)).child(layer(1).opacity(0.).hover(|style| style.opacity(1.))),
+                }
             })
             .when(has_inline_inner_bg, |this| {
                 this.child(
@@ -861,12 +1001,26 @@ impl RenderOnce for Tab {
                 )
             })
             .child(inner_element)
+            // SparkCommander patch: the selected tab's accent line on top, as Breeze draws it.
+            .when(self.selected && !self.disabled && self.variant == TabVariant::Tab && mac.is_none() && fluent.is_none() && gnome.is_none() && gtk.is_none(), |this| {
+                let (line, color) = breeze.map_or((px(2.), cx.theme().primary), |([_, _, line], _)| (px(3.), line));
+                this.child(div().absolute().top_0().left_0().right_0().h(line).bg(color))
+            })
             .when_some(self.suffix, |this, suffix| {
                 this.child(
                     div()
                         .when_some(max_width, |this, _| this.flex_shrink_0())
                         .child(suffix),
                 )
+            })
+            // shortcut: the divider stays beside a selected tab on its right, where WinUI hides it.
+            .when_some(fluent.filter(|_| !self.selected), |this, (_, rim)| {
+                let divider = if cx.theme().mode.is_dark() { gpui::hsla(0., 0., 1., 0.08) } else { rim };
+                this.child(div().absolute().right_0().top(px(8.)).w(px(1.)).h(px(16.)).bg(divider))
+            })
+            // shortcut: GNOME's line also beside the selected and hovered tab, where AdwTabBar hides it.
+            .when(gnome.is_some() && !self.selected, |this| {
+                this.child(div().absolute().right_0().top(px(7.)).w(px(1.)).h(px(16.)).bg(cx.theme().border))
             })
             .when_some(self.on_click.clone(), |this, on_click| {
                 this.on_click(move |event, window, cx| on_click(event, window, cx))

@@ -705,6 +705,10 @@ impl RenderOnce for Input {
         };
 
         let (bg, _) = input_style(presentation.is_disabled(), cx);
+        let mac = cx
+            .try_global::<crate::MacControls>()
+            .copied()
+            .filter(|_| !cx.has_global::<crate::NativeControls>() && !presentation.is_code_editor());
         let bg = if presentation.is_code_editor() {
             cx.theme().editor_background()
         } else {
@@ -715,6 +719,20 @@ impl RenderOnce for Input {
         } else {
             bg
         };
+        // SparkCommander patch: Windows' fields, see `NativeControls`: a button's
+        // fill, the page's when focused, and a bottom line, the accent's when focused.
+        let native = cx.try_global::<crate::NativeControls>().copied().filter(|_| self.appearance && self.bordered);
+        let field_line = native.and_then(|native| native.field_line.map(|line| (line, native.checked_fill)));
+        let bg = match native.and_then(|native| native.field_fill) {
+            Some(_) if presentation.is_disabled() || presentation.is_code_editor() => bg,
+            Some(_) if focused && field_line.is_some() => cx.theme().background,
+            Some(fill) => fill,
+            None => bg,
+        };
+        // SparkCommander patch: GTK's entry as the theme draws it, see `ToolkitControls::field`.
+        let gtk_field = crate::toolkit::drawn(cx, |controls| controls.field.as_ref())
+            .filter(|_| self.appearance && self.bordered && !presentation.is_code_editor());
+        let gtk_framed = gtk_field.is_some();
         let prefix = self.prefix;
         let suffix = self.suffix;
         let show_clear_button = self.cleanable
@@ -757,8 +775,8 @@ impl RenderOnce for Input {
             .styles(|styles| {
                 styles.focused(|style| {
                     style.when(
-                        self.appearance && self.bordered && self.focus_bordered,
-                        |style| style.border_1().border_color(cx.theme().ring),
+                        self.appearance && self.bordered && self.focus_bordered && field_line.is_none() && !gtk_framed,
+                        |style| style.border_1().border_color(mac.map_or(cx.theme().ring, |mac| mac.accent)),
                     )
                 })
             })
@@ -795,14 +813,41 @@ impl RenderOnce for Input {
                 this.bg(bg)
                     .rounded(cx.theme().radius)
                     .when(self.bordered, |this| {
-                        this.border_1().border_color(cx.theme().input)
+                        // SparkCommander patch: Windows' faint frame, ControlStrokeColorDefault.
+                        let frame = native.filter(|_| field_line.is_some()).map_or(cx.theme().input, |native| native.button[0].1);
+                        this.border_1().border_color(frame)
                     })
+                    // SparkCommander patch: AppKit's text field, see `MacControls`: a
+                    // faint frame, 6 px corners, 24 px as the push buttons beside it.
+                    .when_some(mac, |this, mac| {
+                        this.rounded(px(6.))
+                            .when(self.bordered, |this| this.border_color(mac.field_frame))
+                            .when(!is_multi_line && matches!(self.size, Size::Medium), |this| this.h(px(24.)).py_0())
+                    })
+            })
+            // In place of the bottom border: the field clips what is on its border.
+            .when_some(field_line, |this, (line, accent)| {
+                let (height, color) = if focused { (px(2.), accent) } else { (px(1.), line) };
+                let inset = cx.theme().radius;
+                this.relative()
+                    .border_b_0()
+                    .child(div().absolute().left(inset).right(inset).bottom_0().h(height).bg(color))
+            })
+            // Its frame the theme's, the text at the theme's inset.
+            .when_some(gtk_field, |this, (scale, field)| {
+                let image = field.images[if disabled { 2 } else if focused { 1 } else { 0 }].clone();
+                let end = px(image.size(0).height.0 as f32 / scale / 2. - 1.).floor();
+                this.relative()
+                    .bg(cx.theme().transparent)
+                    .border_0()
+                    .when(!is_multi_line, |this| this.px(field.inset))
+                    .child(crate::toolkit::framed(scale, image, gpui::Edges::all(end)).absolute().inset_0())
             })
             .items_center()
             .gap(gap_x)
             .refine_style(&self.style)
             .when(
-                focused && self.appearance && self.bordered && self.focus_bordered,
+                focused && self.appearance && self.bordered && self.focus_bordered && field_line.is_none() && !gtk_framed,
                 |this| this.focus_ring_style(window, cx),
             )
             .children(prefix.map(|p| {

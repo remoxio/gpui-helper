@@ -1,3 +1,11 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): in cell selection,
+// the row header shows row numbers, and the selected cell's row number and
+// column header are highlighted; a range of cells can be selected; cells have
+// the row's context menu, or their own; lines between columns; a column sorts
+// ascending first; clearing the selection clears the right-click; a cell can
+// have a background of its own; the horizontal scrollbar starts after the row
+// numbers. Changes are marked "SparkCommander patch".
+
 use gpui_base::TestSupportExt as _;
 use std::{ops::Range, rc::Rc, time::Duration};
 
@@ -15,7 +23,7 @@ use crate::{
 use gpui::{
     AppContext, Axis, Bounds, ClickEvent, Context, Div, DragMoveEvent, ElementId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder, px, uniform_list,
 };
@@ -263,6 +271,13 @@ pub struct TableState<D: TableDelegate> {
     right_clicked_cell: Option<(usize, usize)>,
     selected_col: Option<usize>,
     selected_cell: Option<(usize, usize)>,
+    /// SparkCommander patch: the other corner of the selected range; `None` is the
+    /// selected cell itself.
+    cell_anchor: Option<(usize, usize)>,
+    /// SparkCommander patch: the cell a left button press began on, while it is down.
+    drag_start: Option<(usize, usize)>,
+    /// SparkCommander patch: the column header clicked last, which Shift extends from.
+    col_anchor: Option<usize>,
 
     /// The column index that is being resized.
     resizing_col: Option<usize>,
@@ -299,6 +314,9 @@ where
             right_clicked_cell: None,
             selected_col: None,
             selected_cell: None,
+            cell_anchor: None,
+            drag_start: None,
+            col_anchor: None,
             resizing_col: None,
             col_drag_gap: None,
             bounds: Bounds::default(),
@@ -596,6 +614,7 @@ where
     pub fn set_selected_cell(&mut self, row_ix: usize, col_ix: usize, cx: &mut Context<Self>) {
         self.selection_mode = SelectionMode::Cell;
         self.selected_cell = Some((row_ix, col_ix));
+        self.cell_anchor = None;
         self.right_clicked_cell = None;
 
         // Scroll to the cell
@@ -605,6 +624,37 @@ where
 
         cx.emit(TableEvent::SelectCell(row_ix, col_ix));
         cx.notify();
+    }
+
+    /// SparkCommander patch: selects the cells from `anchor` to `cell`; `cell` is the
+    /// selected cell, which moves with the keyboard. Does not scroll.
+    pub fn set_selected_range(
+        &mut self,
+        anchor: (usize, usize),
+        cell: (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        self.selection_mode = SelectionMode::Cell;
+        self.selected_cell = Some(cell);
+        self.cell_anchor = Some(anchor);
+        self.right_clicked_cell = None;
+        cx.emit(TableEvent::SelectCell(cell.0, cell.1));
+        cx.notify();
+    }
+
+    /// SparkCommander patch: the rows and columns of the selected cells.
+    pub fn selected_range(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let (row, col) = self.selected_cell()?;
+        let (anchor_row, anchor_col) = self.cell_anchor.unwrap_or((row, col));
+        Some((
+            row.min(anchor_row)..row.max(anchor_row) + 1,
+            col.min(anchor_col)..col.max(anchor_col) + 1,
+        ))
+    }
+
+    fn is_cell_in_range(&self, row_ix: usize, col_ix: usize) -> bool {
+        self.selected_range()
+            .is_some_and(|(rows, cols)| rows.contains(&row_ix) && cols.contains(&col_ix))
     }
 
     /// Sets the selection as one value; [`TableSelection::None`] clears it.
@@ -626,6 +676,9 @@ where
         self.selected_row = None;
         self.selected_col = None;
         self.selected_cell = None;
+        // SparkCommander patch: and the right-clicked cell's outline.
+        self.right_clicked_row = None;
+        self.right_clicked_cell = None;
         cx.emit(TableEvent::ClearSelection);
         cx.notify();
     }
@@ -816,9 +869,56 @@ where
         }
 
         cx.stop_propagation();
+        // SparkCommander patch: a cell outside the selection is selected, for its menu.
+        if !self.is_cell_in_range(row_ix, col_ix) {
+            self.set_selected_range((row_ix, col_ix), (row_ix, col_ix), cx);
+        }
         self.right_clicked_cell = Some((row_ix, col_ix));
         self.right_clicked_row = None;
         cx.emit(TableEvent::RightClickedCell(row_ix, col_ix));
+    }
+
+    /// SparkCommander patch: shift extends the selection to the cell; otherwise a drag
+    /// from it may begin.
+    fn on_cell_mouse_down(
+        &mut self,
+        e: &MouseDownEvent,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.cell_selectable {
+            return;
+        }
+        match self.selected_cell() {
+            Some(cell) if e.modifiers.shift => {
+                let anchor = self.cell_anchor.unwrap_or(cell);
+                self.set_selected_range(anchor, (row_ix, col_ix), cx);
+            }
+            _ => self.drag_start = Some((row_ix, col_ix)),
+        }
+    }
+
+    /// SparkCommander patch: dragging selects the cells from where it began.
+    fn on_cell_mouse_move(
+        &mut self,
+        e: &MouseMoveEvent,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(start) = self.drag_start else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.drag_start = None;
+            return;
+        }
+        let cell = (row_ix, col_ix);
+        let dragging = self.cell_anchor == Some(start) && self.selected_cell().is_some();
+        if (cell != start || dragging) && self.selected_cell() != Some(cell) {
+            self.set_selected_range(start, cell, cx);
+        }
     }
 
     fn on_row_left_click(
@@ -839,7 +939,7 @@ where
         }
     }
 
-    fn on_col_head_click(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_col_head_click(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.col_selectable {
             return;
         }
@@ -852,6 +952,14 @@ where
             return;
         }
 
+        // SparkCommander patch: Shift selects the columns from the one clicked before,
+        // every row of them.
+        let rows = self.delegate.rows_count(cx);
+        if let Some(anchor) = self.col_anchor.filter(|_| window.modifiers().shift && rows > 0) {
+            self.set_selected_range((0, anchor), (rows - 1, col_ix), cx);
+            return;
+        }
+        self.col_anchor = Some(col_ix);
         self.set_selected_col(col_ix, cx)
     }
 
@@ -868,6 +976,11 @@ where
         }
 
         cx.stop_propagation();
+        self.drag_start = None;
+        // SparkCommander patch: the press extended the selection.
+        if e.modifiers().shift && self.cell_anchor.is_some() {
+            return;
+        }
 
         let is_double_click = e.click_count() == 2;
 
@@ -901,6 +1014,53 @@ where
             return;
         }
         cx.propagate();
+    }
+
+    /// SparkCommander patch: moves the selected cell, keeping the range's other corner.
+    fn extend_selection(&mut self, rows: isize, cols: isize, cx: &mut Context<Self>) {
+        let Some(cell) = self.selected_cell() else {
+            return;
+        };
+        let last_row = self.delegate.rows_count(cx).saturating_sub(1);
+        let last_col = self.delegate.columns_count(cx).saturating_sub(1);
+        let row = cell.0.saturating_add_signed(rows).min(last_row);
+        let col = cell.1.saturating_add_signed(cols).min(last_col);
+        let anchor = self.cell_anchor.unwrap_or(cell);
+        self.set_selected_range(anchor, (row, col), cx);
+        self.vertical_scroll_handle
+            .scroll_to_item(row, ScrollStrategy::Nearest);
+        self.scroll_to_col(col, cx);
+    }
+
+    pub(super) fn action_extend_up(&mut self, _: &ExtendUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.extend_selection(-1, 0, cx);
+    }
+
+    pub(super) fn action_extend_down(
+        &mut self,
+        _: &ExtendDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(1, 0, cx);
+    }
+
+    pub(super) fn action_extend_left(
+        &mut self,
+        _: &ExtendLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(0, -1, cx);
+    }
+
+    pub(super) fn action_extend_right(
+        &mut self,
+        _: &ExtendRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extend_selection(0, 1, cx);
     }
 
     pub(super) fn action_select_prev(
@@ -1244,10 +1404,11 @@ where
         }
 
         let sort = sort.unwrap();
+        // SparkCommander patch: ascending, descending, then as it was.
         let sort = match sort {
-            ColumnSort::Ascending => ColumnSort::Default,
-            ColumnSort::Descending => ColumnSort::Ascending,
-            ColumnSort::Default => ColumnSort::Descending,
+            ColumnSort::Default => ColumnSort::Ascending,
+            ColumnSort::Ascending => ColumnSort::Descending,
+            ColumnSort::Descending => ColumnSort::Default,
         };
 
         for (ix, col_group) in self.col_groups.iter_mut().enumerate() {
@@ -1394,7 +1555,7 @@ where
         _row_ix: Option<usize>,
         col_ix: usize,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let Some(col_group) = self.col_groups.get(col_ix) else {
             return div();
@@ -1410,6 +1571,10 @@ where
             .overflow_hidden()
             .whitespace_nowrap()
             .table_cell_size(self.options.size)
+            // SparkCommander patch: lines between columns.
+            .when(self.options.column_lines, |this| {
+                this.border_r_1().border_color(cx.theme().table_row_border)
+            })
             .map(|this| match col_padding {
                 Some(padding) => this
                     .pl(padding.left)
@@ -1599,9 +1764,14 @@ where
         is_head: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // SparkCommander patch: numbered, and highlighted for the selected cell's row.
+        let is_cell_row = !is_head
+            && self
+                .selected_range()
+                .is_some_and(|(rows, _)| rows.contains(&row_ix));
         div()
             .id(("row-header", row_ix))
-            .w_3()
+            .w(self.row_header_width(cx))
             .h_full()
             .border_r_1()
             .border_color(cx.theme().table_row_border)
@@ -1609,12 +1779,37 @@ where
             .flex_shrink_0()
             .table_cell_size(self.options.size)
             .when(!is_head, |this| {
+                this.flex()
+                    .items_center()
+                    .justify_end()
+                    .text_color(cx.theme().muted_foreground)
+                    .child((row_ix + 1).to_string())
+            })
+            .when(is_cell_row, |this| this.bg(cx.theme().secondary_active))
+            .when(!is_head, |this| {
                 this.when(self.row_selectable, |this| {
                     this.on_click(cx.listener(move |table, _, _window, cx| {
                         table.set_selected_row(row_ix, cx);
                     }))
                 })
             })
+            // SparkCommander patch: the corner above the numbers selects every cell.
+            .when(is_head, |this| {
+                this.cursor_pointer()
+                    .on_click(cx.listener(|table, _, _window, cx| {
+                        let rows = table.delegate.rows_count(cx);
+                        let cols = table.delegate.columns_count(cx);
+                        if rows > 0 && cols > 0 {
+                            table.set_selected_range((0, 0), (rows - 1, cols - 1), cx);
+                        }
+                    }))
+            })
+    }
+
+    /// SparkCommander patch: wide enough for the last row's number.
+    fn row_header_width(&self, cx: &App) -> Pixels {
+        let digits = self.delegate.rows_count(cx).max(1).to_string().len();
+        px(digits as f32 * 8. + 20.)
     }
 
     fn render_sort_icon(
@@ -1674,11 +1869,16 @@ where
         let movable = self.col_movable && col_group.column.movable;
         let paddings = col_group.column.paddings;
         let name = col_group.column.name.clone();
+        // SparkCommander patch: the selected cell's column header is highlighted.
+        let is_cell_col = self
+            .selected_range()
+            .is_some_and(|(_, cols)| cols.contains(&col_ix));
 
         h_flex()
             .h_full()
             .child(
                 self.render_cell(None, col_ix, window, cx)
+                    .when(is_cell_col, |this| this.bg(cx.theme().secondary_active))
                     .id(("col-header", col_ix))
                     .test_support()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2084,8 +2284,7 @@ where
                                 let mut items = Vec::with_capacity(left_columns_count);
 
                                 (0..left_columns_count).for_each(|col_ix| {
-                                    let is_cell_selected =
-                                        self.selected_cell() == Some((row_ix, col_ix));
+                                    let is_cell_selected = self.is_cell_in_range(row_ix, col_ix);
                                     let is_cell_right_clicked =
                                         self.right_clicked_cell == Some((row_ix, col_ix));
 
@@ -2095,16 +2294,19 @@ where
                                                 self.render_cell(Some(row_ix), col_ix, window, cx)
                                                     .id(format!("table-cell:{}:{}", row_ix, col_ix))
                                                     .relative()
+                                                    // SparkCommander patch: the delegate's background.
+                                                    .when_some(
+                                                        self.delegate
+                                                            .cell_background(row_ix, col_ix, cx),
+                                                        |this, bg| this.bg(bg),
+                                                    )
                                                     .child(self.measure_render_td(
                                                         row_ix, col_ix, window, cx,
                                                     ))
+                                                    // SparkCommander patch: a background, not an overlay
+                                                    // that would hide the text.
                                                     .when(is_cell_selected, |this| {
-                                                        this.child(
-                                                            div()
-                                                                .absolute()
-                                                                .inset_0()
-                                                                .bg(cx.theme().tokens.table_active),
-                                                        )
+                                                        this.bg(cx.theme().tokens.table_active)
                                                     })
                                                     .when(
                                                         is_cell_right_clicked && !is_cell_selected,
@@ -2127,6 +2329,21 @@ where
                                                             move |table, e, window, cx| {
                                                                 table.on_cell_click(
                                                                     e, row_ix, col_ix, window, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |table, e, _, cx| {
+                                                                table.on_cell_mouse_down(
+                                                                    e, row_ix, col_ix, cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .on_mouse_move(cx.listener(
+                                                            move |table, e, _, cx| {
+                                                                table.on_cell_mouse_move(
+                                                                    e, row_ix, col_ix, cx,
                                                                 );
                                                             },
                                                         ))
@@ -2191,7 +2408,7 @@ where
                                         visible_range.for_each(|col_ix| {
                                             let col_ix = col_ix + left_columns_count;
                                             let is_cell_selected =
-                                                table.selected_cell() == Some((row_ix, col_ix));
+                                                table.is_cell_in_range(row_ix, col_ix);
                                             let is_cell_right_clicked =
                                                 table.right_clicked_cell == Some((row_ix, col_ix));
 
@@ -2210,16 +2427,20 @@ where
                                                             row_ix, col_ix
                                                         ))
                                                         .relative()
+                                                        // SparkCommander patch: the delegate's background.
+                                                        .when_some(
+                                                            table.delegate.cell_background(
+                                                                row_ix, col_ix, cx,
+                                                            ),
+                                                            |this, bg| this.bg(bg),
+                                                        )
                                                         .child(table.measure_render_td(
                                                             row_ix, col_ix, window, cx,
                                                         ))
+                                                        // SparkCommander patch: a background, not an
+                                                        // overlay that would hide the text.
                                                         .when(is_cell_selected, |this| {
-                                                            this.child(
-                                                                div().absolute().inset_0().bg(cx
-                                                                    .theme()
-                                                                    .tokens
-                                                                    .table_active),
-                                                            )
+                                                            this.bg(cx.theme().tokens.table_active)
                                                         })
                                                         .when(
                                                             is_cell_right_clicked
@@ -2245,6 +2466,23 @@ where
                                                                     table.on_cell_click(
                                                                         e, row_ix, col_ix, window,
                                                                         cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                cx.listener(
+                                                                    move |table, e, _, cx| {
+                                                                        table.on_cell_mouse_down(
+                                                                            e, row_ix, col_ix, cx,
+                                                                        );
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .on_mouse_move(cx.listener(
+                                                                move |table, e, _, cx| {
+                                                                    table.on_cell_mouse_move(
+                                                                        e, row_ix, col_ix, cx,
                                                                     );
                                                                 },
                                                             ))
@@ -2326,7 +2564,8 @@ where
                     // Render empty row header cell for fake rows
                     this.child(
                         div()
-                            .w(px(40.))
+                            // SparkCommander patch: as wide as the numbered row headers.
+                            .w(self.row_header_width(cx))
                             .h_full()
                             .flex_shrink_0()
                             .table_cell_size(self.options.size),
@@ -2424,11 +2663,17 @@ where
     fn render_horizontal_scrollbar(
         &mut self,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // SparkCommander patch: after the row numbers too, as the viewport the
+        // scrollbar measures its range by; else it stops short of the end.
+        let row_header = match self.cell_selectable && self.row_header {
+            true => self.row_header_width(cx),
+            false => px(0.),
+        };
         div()
             .absolute()
-            .left(self.fixed_head_cols_bounds.size.width)
+            .left(row_header + self.fixed_head_cols_bounds.size.width)
             .right_0()
             .bottom_0()
             .h(Scrollbar::width())
@@ -2513,12 +2758,20 @@ where
             .context_menu({
                 let view = cx.entity().clone();
                 move |this, window: &mut Window, cx: &mut Context<PopupMenu>| {
-                    if let Some(row_ix) = view.read(cx).right_clicked_row {
-                        view.update(cx, |menu, cx| {
+                    // SparkCommander patch: a right-clicked cell has its own menu (its
+                    // row's by default), and the menu's actions go to the
+                    // table.
+                    let table = view.read(cx);
+                    let this = this.action_context(table.focus_handle.clone());
+                    match (table.right_clicked_row, table.right_clicked_cell) {
+                        (Some(row_ix), _) => view.update(cx, |menu, cx| {
                             menu.delegate_mut().context_menu(row_ix, this, window, cx)
-                        })
-                    } else {
-                        this
+                        }),
+                        (None, Some((row_ix, col_ix))) => view.update(cx, |menu, cx| {
+                            menu.delegate_mut()
+                                .cell_context_menu(row_ix, col_ix, this, window, cx)
+                        }),
+                        (None, None) => this,
                     }
                 }
             })

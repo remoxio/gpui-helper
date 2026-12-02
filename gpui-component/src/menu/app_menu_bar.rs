@@ -1,10 +1,18 @@
+// Modified for Spark Commander (Apache-2.0, section 4b): menu-bar menus may
+// use the window's height. Changes are marked "SparkCommander patch".
+// Modified for SparkCommander: a bar of a window's own menus, each built as
+// it opens; the menus' letters underlined, Alt+letter opening one (`open_by_key`);
+// COSMIC's names (`MenuShape`). Changes are marked "SparkCommander patch".
+
 use crate::{
     InteractiveElementExt as _, Selectable, Sizable,
     actions::{Cancel, SelectLeft, SelectRight},
-    button::{Button, ButtonVariants},
+    ActiveTheme as _,
+    button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants},
     global_state::GlobalState,
     h_flex,
     menu::PopupMenu,
+    menu::popup_menu::{MenuMnemonics, hot_text, is_letter, letters_shown, typed_letter},
 };
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
@@ -14,6 +22,16 @@ use gpui::{
 };
 
 const CONTEXT: &str = "AppMenuBar";
+
+/// SparkCommander patch: builds a window's own menu each time it opens.
+pub type MenuBuilder =
+    std::rc::Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// SparkCommander patch: the app's menu, or a window's own.
+enum Items {
+    App(OwnedMenu),
+    Built(MenuBuilder),
+}
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),
@@ -25,8 +43,12 @@ pub fn init(cx: &mut App) {
 /// The application menu bar, for Windows and Linux.
 pub struct AppMenuBar {
     menus: Vec<Entity<AppMenu>>,
+    /// SparkCommander patch: the menus' names, for their letters.
+    names: Vec<SharedString>,
     selected_index: Option<usize>,
     action_context: Option<FocusHandle>,
+    /// SparkCommander patch: the open menu was opened by Alt and its letter.
+    keyed: bool,
 }
 
 impl AppMenuBar {
@@ -36,10 +58,33 @@ impl AppMenuBar {
             let mut this = Self {
                 selected_index: None,
                 action_context: None,
+                keyed: false,
                 menus: Vec::new(),
+                names: Vec::new(),
             };
             this.reload(cx);
             this
+        })
+    }
+
+    /// SparkCommander patch: a bar of a window's own menus instead of the app's.
+    pub fn built(menus: Vec<(SharedString, MenuBuilder)>, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let menu_bar = cx.entity();
+            let names = menus.iter().map(|(name, _)| name.clone()).collect();
+            let menus = menus.into_iter().enumerate();
+            Self {
+                names,
+                selected_index: None,
+                action_context: None,
+                keyed: false,
+                menus: menus
+                    .map(|(ix, (name, build))| {
+                        let items = Items::Built(build);
+                        cx.new(|_| AppMenu::with_items(ix, name, items, menu_bar.clone()))
+                    })
+                    .collect(),
+            }
         })
     }
 
@@ -51,6 +96,7 @@ impl AppMenuBar {
             .iter()
             .cloned()
             .collect();
+        self.names = menus.iter().map(|menu| menu.name.clone()).collect();
         self.menus = menus
             .iter()
             .enumerate()
@@ -100,6 +146,7 @@ impl AppMenuBar {
         if self.selected_index.is_none() && ix.is_some() {
             self.action_context = window.focused(cx);
         } else if ix.is_none() {
+            self.keyed = false;
             if let Some(action_context) = self.action_context.as_ref() {
                 action_context.focus(window, cx);
             }
@@ -108,6 +155,33 @@ impl AppMenuBar {
 
         self.selected_index = ix;
         cx.notify();
+    }
+
+    /// SparkCommander patch: the menus' names as shown and their letters; none without a `MenuMnemonics`.
+    fn hot(&self, cx: &App) -> Vec<(String, Option<usize>)> {
+        let Some(mnemonics) = cx.try_global::<MenuMnemonics>() else { return Vec::new() };
+        (mnemonics.0)(&self.names.iter().map(|name| name.as_ref()).collect::<Vec<_>>(), true)
+    }
+
+    /// SparkCommander patch: Alt and a menu's letter opens it; whether one did.
+    pub fn open_by_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = keystroke.modifiers;
+        if !held.alt || held.control || held.platform || held.function || held.shift {
+            return false;
+        }
+        let Some(letter) = typed_letter(keystroke) else { return false };
+        let Some(ix) = self.hot(cx).iter().position(|(shown, at)| is_letter(shown, *at, letter)) else { return false };
+        self.keyed = true;
+        self.set_selected_index(Some(ix), window, cx);
+        true
+    }
+
+    /// SparkCommander patch: opens the first menu, as by Alt and its letter (F9, as Midnight Commander's).
+    pub fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.menus.is_empty() {
+            self.keyed = true;
+            self.set_selected_index(Some(0), window, cx);
+        }
     }
 
     #[inline]
@@ -138,7 +212,7 @@ pub(super) struct AppMenu {
     menu_bar: Entity<AppMenuBar>,
     ix: usize,
     name: SharedString,
-    menu: OwnedMenu,
+    items: Items,
     popup_menu: Option<Entity<PopupMenu>>,
 
     _subscription: Option<Subscription>,
@@ -151,15 +225,24 @@ impl AppMenu {
         menu_bar: Entity<AppMenuBar>,
         cx: &mut App,
     ) -> Entity<Self> {
-        let name = menu.name.clone();
-        cx.new(|_| Self {
+        let items = Items::App(menu.clone());
+        cx.new(|_| Self::with_items(ix, menu.name.clone(), items, menu_bar))
+    }
+
+    fn with_items(
+        ix: usize,
+        name: SharedString,
+        items: Items,
+        menu_bar: Entity<AppMenuBar>,
+    ) -> Self {
+        Self {
             ix,
             menu_bar,
             name,
-            menu: menu.clone(),
+            items,
             popup_menu: None,
             _subscription: None,
-        })
+        }
     }
 
     /// Whether this menu's popup is the one the menu bar currently has open.
@@ -175,10 +258,23 @@ impl AppMenu {
         let action_context = self.menu_bar.read(cx).action_context.clone();
         let popup_menu = match self.popup_menu.as_ref() {
             None => {
-                let items = self.menu.items.clone();
-                let popup_menu = PopupMenu::build(window, cx, |menu, window, cx| {
-                    menu.with_menu_items(items, window, cx)
-                });
+                // SparkCommander patch: room for long menus (the default limit is half the
+                // window, at most 450px).
+                let max_height = window.viewport_size().height - px(48.);
+                let popup_menu = match &self.items {
+                    Items::App(menu) => {
+                        let items = menu.items.clone();
+                        PopupMenu::build(window, cx, |menu, window, cx| {
+                            menu.mnemonics(true).with_menu_items(items, window, cx).max_h(max_height)
+                        })
+                    }
+                    Items::Built(build) => {
+                        let build = build.clone();
+                        PopupMenu::build(window, cx, move |menu, window, cx| {
+                            build(menu.mnemonics(true), window, cx).max_h(max_height)
+                        })
+                    }
+                };
                 popup_menu.update(cx, |menu, cx| {
                     menu.set_action_context(action_context.clone(), cx);
                 });
@@ -196,6 +292,8 @@ impl AppMenu {
             }
         };
 
+        let keyed = self.menu_bar.read(cx).keyed;
+        popup_menu.update(cx, |menu, _| menu.keyed = keyed);
         let focus_handle = popup_menu.read(cx).focus_handle(cx);
         if !focus_handle.contains_focused(window, cx) {
             focus_handle.focus(window, cx);
@@ -234,6 +332,8 @@ impl AppMenu {
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_open = self.is_open(cx);
         _ = self.menu_bar.update(cx, |state, cx| {
+            // SparkCommander patch: opened by the pointer, its letters unseen (`MnemonicsOnAlt`).
+            state.keyed = false;
             let new_ix = if is_open { None } else { Some(self.ix) };
             state.set_selected_index(new_ix, window, cx);
         });
@@ -258,17 +358,58 @@ impl AppMenu {
 impl Render for AppMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_open = self.is_open(cx);
+        // SparkCommander patch: a window's own menu is built anew as it opens,
+        // as what it shows may have changed.
+        if !is_open && matches!(self.items, Items::Built(_)) {
+            self.popup_menu = None;
+            self._subscription = None;
+        }
 
+        // SparkCommander patch: an open menu's name in the accent, as KDE's; Windows 11's
+        // the faint fill of the item under the pointer.
+        let fluent = cx.try_global::<crate::NativeControls>().is_some_and(|native| native.card.is_some());
+        // SparkCommander patch: GTK's open title as the theme draws it, see `ToolkitControls::menus`.
+        let gtk = crate::toolkit::menus(cx);
+        // SparkCommander patch: see `MenuShape`.
+        let pill = gtk.is_none() && super::popup_menu::menu_shape(cx).is_some();
+        // SparkCommander patch: the name with its letter underlined.
+        let hot = self.menu_bar.read(cx).hot(cx).into_iter().nth(self.ix);
+        let shown = letters_shown(self.menu_bar.read(cx).keyed, window, cx);
+        let theme = cx.theme();
+        let colors = match &gtk {
+            Some((_, menus)) => ButtonCustomVariant::new(cx)
+                .color(theme.transparent)
+                .foreground(if is_open { menus.open_text } else { theme.foreground })
+                .hover(theme.transparent)
+                .active(theme.transparent),
+            None if pill => ButtonCustomVariant::new(cx).color(theme.transparent).foreground(theme.primary).hover(theme.accent).active(theme.accent),
+            None => ButtonCustomVariant::new(cx)
+                .color(theme.transparent)
+                .foreground(match is_open && !fluent {
+                    true => theme.primary_foreground,
+                    false => theme.foreground,
+                })
+                // WinUI's SubtleFillColorSecondary: the menu's own hover colour vanished on the bar.
+                .hover(if fluent { theme.foreground.opacity(0.06) } else { theme.accent })
+                .active(if fluent { theme.foreground.opacity(0.06) } else { theme.primary }),
+        };
         div()
             .id(self.ix)
             .relative()
+            .when_some(gtk.filter(|_| is_open), |this, (scale, menus)| {
+                this.child(crate::toolkit::slices(scale, menus.open).absolute().inset_0())
+            })
             .child(
                 Button::new("menu")
                     .small()
                     .py_0p5()
                     .compact()
-                    .ghost()
-                    .label(self.name.clone())
+                    .with_variant(ButtonVariant::Custom(colors))
+                    .when(pill, |button| button.rounded(cx.theme().radius_full()))
+                    .map(|button| match hot {
+                        Some((name, at)) => button.child(hot_text(name.into(), at.filter(|_| shown))),
+                        None => button.label(self.name.clone()),
+                    })
                     .open(is_open)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -330,8 +471,10 @@ mod tests {
             TestRoot {
                 menu_bar: cx.new(|_| AppMenuBar {
                     menus: Vec::new(),
+                    names: Vec::new(),
                     selected_index: None,
                     action_context: None,
+                    keyed: false,
                 }),
                 first_focus,
                 second_focus,

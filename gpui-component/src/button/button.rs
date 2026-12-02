@@ -159,6 +159,53 @@ pub enum ButtonVariant {
 }
 
 impl ButtonVariant {
+    /// SparkCommander patch: push buttons in the desktop style's colours, see
+    /// `NativeControls`; the default (primary) one in its own.
+    fn native(&self, outline: bool, state: ButtonStyleState, cx: &App) -> Option<ButtonVariantStyle> {
+        let native = cx.try_global::<crate::NativeControls>().copied()?;
+        let primary = match self {
+            Self::Primary => true,
+            Self::Default | Self::Secondary => false,
+            _ => return None,
+        };
+        if outline {
+            return None;
+        }
+        let (states, fg) = match primary {
+            true => (native.default_button, native.default_button_text),
+            false => (native.button, native.button_text),
+        };
+        let (bg, border) = match state {
+            ButtonStyleState::Normal => states[0],
+            ButtonStyleState::Hovered => states[1],
+            ButtonStyleState::Active => states[2],
+        };
+        Some(ButtonVariantStyle { bg: bg.into(), border, fg, underline: false, shadow: false })
+    }
+
+    /// SparkCommander patch: AppKit's push buttons, see `MacControls`: filled,
+    /// unframed, the default (primary) one in the accent; no change on hover.
+    fn mac(&self, state: Option<ButtonStyleState>, cx: &App) -> Option<ButtonVariantStyle> {
+        let mac = cx.try_global::<crate::MacControls>().copied()?;
+        if cx.has_global::<crate::NativeControls>() || !self.is_mac_push() {
+            return None;
+        }
+        let primary = matches!(self, Self::Primary);
+        let (bg, fg) = match (primary, state) {
+            (_, None) => (mac.button_disabled, mac.disabled_text),
+            (true, Some(ButtonStyleState::Active)) => (mac.accent.blend(gpui::black().opacity(0.15)), mac.on_accent),
+            (true, _) => (mac.accent, mac.on_accent),
+            (false, Some(ButtonStyleState::Active)) => (mac.button_pressed, mac.text),
+            (false, _) => (mac.button, mac.text),
+        };
+        let border = cx.theme().transparent;
+        Some(ButtonVariantStyle { bg: bg.into(), border, fg, underline: false, shadow: false })
+    }
+
+    fn is_mac_push(&self) -> bool {
+        matches!(self, Self::Default | Self::Primary | Self::Secondary)
+    }
+
     #[inline]
     pub fn is_link(&self) -> bool {
         matches!(self, Self::Link)
@@ -291,7 +338,9 @@ impl Button {
         self
     }
 
-    pub(crate) fn variant(&self) -> ButtonVariant {
+    /// SparkCommander patch: public, so a made button can be drawn otherwise in its
+    /// colour (GNOME's dialog answers, a row of flat labels).
+    pub fn variant(&self) -> ButtonVariant {
         self.variant
     }
 
@@ -608,6 +657,28 @@ impl InteractiveElement for Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style: ButtonVariant = self.variant;
+        let native_framed = cx.has_global::<crate::NativeControls>()
+            && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Secondary);
+        // SparkCommander patch: push buttons as the Qt style draws them, see `ToolkitControls`.
+        let qt = matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Default | ButtonVariant::Secondary)
+            && !self.shows_selected_style();
+        let qt = qt.then(|| cx.try_global::<crate::ToolkitControls>().cloned()).flatten();
+        let qt_default = self.variant == ButtonVariant::Primary;
+        // SparkCommander patch: AppKit's push buttons are 24 px, see `MacControls`.
+        let mac_push = cx.has_global::<crate::MacControls>()
+            && !cx.has_global::<crate::NativeControls>()
+            && self.variant.is_mac_push();
+        let native_bold = cx.try_global::<crate::NativeControls>().is_some_and(|native| native.bold)
+            && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Default | ButtonVariant::Secondary);
+        let native_edge = cx
+            .try_global::<crate::NativeControls>()
+            .and_then(|native| native.button_edge)
+            .filter(|_| qt.is_none() && !self.outline && !self.disabled && !self.shows_selected_style())
+            .and_then(|[plain, default]| match self.variant {
+                ButtonVariant::Primary => Some(default),
+                ButtonVariant::Default | ButtonVariant::Secondary => Some(plain),
+                _ => None,
+            });
         let interactive = self.interactive();
         let hoverable = self.hoverable();
         let disabled = self.disabled;
@@ -621,7 +692,14 @@ impl RenderOnce for Button {
         let children = self.children;
         let instance_style = base.style().clone();
         let normal_style = style.normal(self.outline, cx);
-        let selected_style = style.selected(self.outline, cx);
+        // SparkCommander patch: a flat button checked or open (a toolbar's toggle) as GTK's theme draws one, see `ToolkitControls::toggle`.
+        let toggle = (self.variant == ButtonVariant::Ghost && selected)
+            .then(|| crate::toolkit::drawn(cx, |controls| controls.toggle.as_ref()))
+            .flatten();
+        let selected_style = match toggle.is_some() {
+            true => ButtonVariantStyle { bg: cx.theme().transparent.into(), ..style.selected(self.outline, cx) },
+            false => style.selected(self.outline, cx),
+        };
         let disabled_style = style.disabled(self.outline, cx);
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
@@ -644,6 +722,10 @@ impl RenderOnce for Button {
         let is_focused = focus_handle.is_focused(window);
 
         let rounding = match self.rounded {
+            _ if mac_push => match self.size {
+                Size::XSmall | Size::Small => gpui::px(5.),
+                _ => gpui::px(6.),
+            },
             ButtonRounded::Small => cx.theme().radius * 0.5,
             ButtonRounded::Medium => cx.theme().radius,
             ButtonRounded::Large => cx.theme().radius * 2.0,
@@ -670,6 +752,8 @@ impl RenderOnce for Button {
                 if self.label.is_none() && children.is_empty() {
                     // Icon Button
                     match self.size {
+                        Size::Medium | Size::Large if mac_push => this.size(gpui::px(24.)),
+                        Size::Small if mac_push => this.size(gpui::px(20.)),
                         Size::Size(px) => this.size(px),
                         Size::XSmall => this.size_5(),
                         Size::Small => this.size_6(),
@@ -678,6 +762,14 @@ impl RenderOnce for Button {
                 } else {
                     // Normal Button
                     match self.size {
+                        Size::Medium | Size::Large if mac_push => this
+                            .h(gpui::px(24.))
+                            .px(gpui::px(9.))
+                            .when(self.compact, |this| this.min_w(gpui::px(24.)).px(gpui::px(6.))),
+                        Size::Small if mac_push => this
+                            .h(gpui::px(20.))
+                            .px(gpui::px(7.))
+                            .when(self.compact, |this| this.min_w(gpui::px(20.)).px(gpui::px(5.))),
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1().when(self.compact, |this| this.min_w_5()),
                         Size::Small => this
@@ -707,13 +799,15 @@ impl RenderOnce for Button {
             .when(self.border_corners.bottom_right, |this| {
                 this.rounded_br(rounding)
             })
-            .when(self.variant.is_default() || self.outline, |this| {
+            // SparkCommander patch: every native push button is framed, see `NativeControls`.
+            .when(qt.is_none() && (self.variant.is_default() || self.outline || native_framed), |this| {
                 this.when(self.border_edges.left, |this| this.border_l_1())
                     .when(self.border_edges.right, |this| this.border_r_1())
                     .when(self.border_edges.top, |this| this.border_t_1())
                     .when(self.border_edges.bottom, |this| this.border_b_1())
             })
-            .when(!self.disabled && !selected, |this| {
+            .when_some(qt.as_ref(), |this, _| this.relative().group(crate::toolkit::BUTTON).text_color(cx.theme().foreground))
+            .when(!self.disabled && !selected && qt.is_none(), |this| {
                 this.border_color(normal_style.border)
                     .bg(normal_style.bg)
                     .text_color(normal_style.fg)
@@ -777,6 +871,8 @@ impl RenderOnce for Button {
                         .min_w_0()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        // SparkCommander patch: GNOME's labels are bold, see `NativeControls`.
+                        .when(native_bold, |this| this.font_weight(gpui::FontWeight::BOLD))
                         .child(label),
                 )
             })
@@ -806,10 +902,13 @@ impl RenderOnce for Button {
                         .refine_style(&instance_style)
                 })
                 .disabled(|style| {
+                    // SparkCommander patch: the Qt style's disabled button has its own fill.
+                    let style = match qt.is_some() {
+                        true => style,
+                        false => style.bg(disabled_style.bg).border_color(disabled_style.border),
+                    };
                     style
-                        .bg(disabled_style.bg)
                         .text_color(disabled_style.fg)
-                        .border_color(disabled_style.border)
                         .shadow_none()
                         .refine_style(&instance_style)
                 })
@@ -827,6 +926,21 @@ impl RenderOnce for Button {
         .track_focus(&focus_handle)
         .tab_index(self.tab_index)
         .tab_stop(self.tab_stop)
+        // SparkCommander patch: Windows' darker bottom edge of the frame, see `NativeControls`.
+        .when_some(native_edge, |this, edge| {
+            this.relative().child(
+                div().absolute().left(rounding).right(rounding).bottom(gpui::px(-1.)).h(gpui::px(1.)).bg(edge),
+            )
+        })
+        .when_some(qt.as_ref(), |this, qt| {
+            let parts = &qt.button[qt_default as usize];
+            this.child(crate::toolkit::layers(crate::toolkit::BUTTON, disabled, |state| {
+                crate::toolkit::button_layer(qt, parts, state)
+            }))
+        })
+        .when_some(toggle, |this, (scale, (image, corner))| {
+            this.relative().child(crate::toolkit::framed(scale, image, gpui::Edges::all(corner)).absolute().inset_0())
+        })
         .child(content)
         // Fade the whole button while loading, so every variant is dimmed by
         // the same amount. Fading `bg`, `border` and `fg` one by one instead
@@ -1115,6 +1229,12 @@ impl ButtonVariant {
     }
 
     fn normal(&self, outline: bool, cx: &mut App) -> ButtonVariantStyle {
+        if let Some(style) = self.native(outline, ButtonStyleState::Normal, cx) {
+            return style;
+        }
+        if let Some(style) = self.mac(Some(ButtonStyleState::Normal), cx) {
+            return style;
+        }
         let bg = self.bg_color(outline, cx);
         let border = self.border_color(outline, cx);
         let fg = self.text_color(outline, cx);
@@ -1131,6 +1251,12 @@ impl ButtonVariant {
     }
 
     fn hovered(&self, outline: bool, cx: &mut App) -> ButtonVariantStyle {
+        if let Some(style) = self.native(outline, ButtonStyleState::Hovered, cx) {
+            return style;
+        }
+        if let Some(style) = self.mac(Some(ButtonStyleState::Hovered), cx) {
+            return style;
+        }
         let bg: Background = match self {
             Self::Default => {
                 if outline {
@@ -1215,6 +1341,12 @@ impl ButtonVariant {
     }
 
     fn active(&self, outline: bool, cx: &mut App) -> ButtonVariantStyle {
+        if let Some(style) = self.native(outline, ButtonStyleState::Active, cx) {
+            return style;
+        }
+        if let Some(style) = self.mac(Some(ButtonStyleState::Active), cx) {
+            return style;
+        }
         let bg = match self {
             Self::Default => {
                 if outline {
@@ -1331,6 +1463,9 @@ impl ButtonVariant {
     }
 
     fn disabled(&self, outline: bool, cx: &mut App) -> ButtonVariantStyle {
+        if let Some(style) = self.mac(None, cx) {
+            return style;
+        }
         let bg = match self {
             Self::Default | Self::Link | Self::Ghost | Self::Text => cx.theme().transparent.into(),
             Self::Primary => cx.theme().tokens.button_primary.background.opacity(0.15),
