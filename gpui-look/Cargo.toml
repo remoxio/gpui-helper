@@ -1,0 +1,20 @@
+[package]
+name = "gpui-look"
+description = "GPUI Kit (patched) in the desktop's look, from desktop-look"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+desktop-look = { path = "../desktop-look" }
+# The app's [patch.crates-io] gives it this repo's gpui-component, gpui-base and gpui-pre-linux.
+gpui-kit = "0.7.3"
+image = { version = "0.25", default-features = false }
+
+# As Spark Commander's macOS build enables them.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+raw-window-handle = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAppearance", "NSApplication", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSGraphics", "NSResponder", "NSScroller", "NSView", "NSWindow"] }

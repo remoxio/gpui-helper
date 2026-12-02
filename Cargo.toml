@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["desktop-look", "gpui-look"]
+# The patched crates are used through [patch.crates-io], not built as members (no tests or lints run).
+exclude = ["gpui-component", "gpui-base", "gpui-pre-linux"]
+
+# This workspace builds gpui-look with the patched crates; an app adds the same lines (see README.md).
+[patch.crates-io]
+gpui-component = { path = "gpui-component" }
+gpui-base = { path = "gpui-base" }
+gpui-pre-linux = { path = "gpui-pre-linux" }
