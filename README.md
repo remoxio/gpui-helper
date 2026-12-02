@@ -44,8 +44,15 @@ not in a dependency's.
 
 ### Working on both at once
 
-An uncommitted `.cargo/config.toml` in the app (add it to `.git/info/exclude`)
-points the same crates at a checkout beside it:
+A Cargo config that is not committed points the same crates at a checkout
+beside the app. Where the app's `.cargo/config.toml` is in git, it includes
+an optional one that is not, `.cargo/local.toml` (listed in `.gitignore`):
+
+```toml
+include = [{ path = "local.toml", optional = true }]
+```
+
+`.cargo/local.toml`:
 
 ```toml
 [patch.crates-io]
@@ -60,7 +67,9 @@ gpui-look = { path = "../gpui-helper/gpui-look" }
 
 Cargo takes a config file's patches over `Cargo.toml`'s. So you can edit
 here and build the app at once, then commit here, push, and bump `rev` in
-the app.
+the app. While the file is there, `Cargo.lock` names the checkout instead
+of the commit. So take the file away before committing `Cargo.lock` or
+building a release with `--locked`.
 
 ## The helpers
 
