@@ -414,7 +414,7 @@ pub fn question_with_check(
 }
 
 /// A question's text, its check box under it.
-fn body(text: &str, check: Option<String>, ticked: Rc<Cell<bool>>) -> impl IntoElement {
+fn body(text: &str, check: Option<String>, ticked: Rc<Cell<bool>>) -> impl IntoElement + use<> {
     let checked = ticked.get();
     v_flex().gap_3().child(text.to_owned()).when_some(check, |body, label| {
         body.child(Checkbox::new("question-check").label(label).checked(checked).on_click(move |checked: &bool, window, _| {

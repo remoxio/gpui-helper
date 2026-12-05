@@ -186,11 +186,11 @@ where
                             })
                             .detach();
 
-                        menu.clone()
+                        menu
                     }
                 };
 
-                menu.clone().into_any_element()
+                menu.into_any_element()
             })
     }
 }
@@ -230,14 +230,6 @@ impl TriggerFocus {
             id,
             build: Some(Box::new(build)),
         }
-    }
-}
-
-impl IntoElement for TriggerFocus {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

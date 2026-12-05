@@ -13,12 +13,13 @@ use crate::{
     h_flex,
     menu::PopupMenu,
     menu::popup_menu::{MenuMnemonics, hot_text, is_letter, letters_shown, typed_letter},
+    scroll::ScrollableMask,
 };
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, OwnedMenu, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
-    deferred, div, prelude::FluentBuilder, px,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 
 const CONTEXT: &str = "AppMenuBar";
@@ -49,6 +50,7 @@ pub struct AppMenuBar {
     action_context: Option<FocusHandle>,
     /// SparkCommander patch: the open menu was opened by Alt and its letter.
     keyed: bool,
+    scroll_handle: ScrollHandle,
 }
 
 impl AppMenuBar {
@@ -61,6 +63,7 @@ impl AppMenuBar {
                 keyed: false,
                 menus: Vec::new(),
                 names: Vec::new(),
+                scroll_handle: ScrollHandle::new(),
             };
             this.reload(cx);
             this
@@ -78,6 +81,7 @@ impl AppMenuBar {
                 selected_index: None,
                 action_context: None,
                 keyed: false,
+                scroll_handle: ScrollHandle::new(),
                 menus: menus
                     .map(|(ix, (name, build))| {
                         let items = Items::Built(build);
@@ -192,18 +196,25 @@ impl AppMenuBar {
 
 impl Render for AppMenuBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .id("app-menu-bar")
-            .role(Role::MenuBar)
-            .key_context(CONTEXT)
-            .on_action(cx.listener(Self::on_move_left))
-            .on_action(cx.listener(Self::on_move_right))
-            .on_action(cx.listener(Self::on_cancel))
+        div()
+            .relative()
             .size_full()
-            .gap_x_1()
-            .overflow_x_scroll()
-            .lock_scroll_axis()
-            .children(self.menus.clone())
+            .child(
+                h_flex()
+                    .id("app-menu-bar")
+                    .role(Role::MenuBar)
+                    .key_context(CONTEXT)
+                    .on_action(cx.listener(Self::on_move_left))
+                    .on_action(cx.listener(Self::on_move_right))
+                    .on_action(cx.listener(Self::on_cancel))
+                    .size_full()
+                    .gap_x_1()
+                    .overflow_x_scroll()
+                    .lock_scroll_axis()
+                    .track_scroll(&self.scroll_handle)
+                    .children(self.menus.clone()),
+            )
+            .child(ScrollableMask::vertical_wheel(&self.scroll_handle))
     }
 }
 
@@ -261,17 +272,18 @@ impl AppMenu {
                 // SparkCommander patch: room for long menus (the default limit is half the
                 // window, at most 450px).
                 let max_height = window.viewport_size().height - px(48.);
+                let name = self.name.clone();
                 let popup_menu = match &self.items {
                     Items::App(menu) => {
                         let items = menu.items.clone();
                         PopupMenu::build(window, cx, |menu, window, cx| {
-                            menu.mnemonics(true).with_menu_items(items, window, cx).max_h(max_height)
+                            menu.accessibility_label(name).mnemonics(true).with_menu_items(items, window, cx).max_h(max_height)
                         })
                     }
                     Items::Built(build) => {
                         let build = build.clone();
                         PopupMenu::build(window, cx, move |menu, window, cx| {
-                            build(menu.mnemonics(true), window, cx).max_h(max_height)
+                            build(menu.accessibility_label(name).mnemonics(true), window, cx).max_h(max_height)
                         })
                     }
                 };
@@ -475,6 +487,7 @@ mod tests {
                     selected_index: None,
                     action_context: None,
                     keyed: false,
+                    scroll_handle: ScrollHandle::new(),
                 }),
                 first_focus,
                 second_focus,

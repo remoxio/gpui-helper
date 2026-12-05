@@ -18,7 +18,16 @@ mod input_adapter;
 #[cfg(feature = "tree-sitter")]
 pub use input_adapter::input_highlighter_factory;
 
-#[cfg(not(feature = "tree-sitter"))]
+// The lighter highlighter, used when tree-sitter is not enabled.
+#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]
+mod syntect_backend;
+// SparkCommander patch: public, was pub(crate).
+#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]
+pub use syntect_backend::input_highlighter_factory;
+#[cfg(all(feature = "syntect", not(feature = "tree-sitter")))]
+pub(crate) use syntect_backend::highlight_code;
+
+#[cfg(not(any(feature = "tree-sitter", feature = "syntect")))]
 pub fn input_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
     std::rc::Rc::new(|_| None)
 }

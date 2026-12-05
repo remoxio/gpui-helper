@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 desktop-look = { path = "../desktop-look" }
 # The app's [patch.crates-io] gives it this repo's gpui-component, gpui-base and gpui-pre-linux.
-gpui-kit = "0.7.3"
+gpui-kit = "0.12.0"
 image = { version = "0.25", default-features = false }
 
 # As Spark Commander's macOS build enables them.
