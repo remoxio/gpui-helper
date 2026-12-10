@@ -366,7 +366,7 @@ fn open_now<V: Render>(
     }
 }
 
-/// An OK/Cancel question, its own window or in `window`; `ok` runs on `window` once it closed.
+/// An OK/Cancel question, its own window or in `window` (macOS: AppKit's alert, GPUI Kit's); `ok` runs on `window` once it closed.
 pub fn question(
     title: String,
     text: String,
@@ -392,7 +392,7 @@ pub fn question_with_check(
     ok: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) {
     let ticked = Rc::new(Cell::new(false));
-    if separate() {
+    if separate() && !cfg!(target_os = "macos") {
         return confirm(title, Text(text, check, ticked), ok_label, danger, window, cx, ok);
     }
     let ok = Rc::new(ok);
@@ -652,6 +652,9 @@ pub enum Style {
 
 /// A button per choice under `text` in a dialog over `parent`, in Windows' order, Cancel last.
 pub fn choose(title: String, note: Option<String>, text: String, choices: Vec<Choice>, width: Pixels, parent: &mut Window, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        return alert_choose(title, note, text, choices, parent, cx);
+    }
     open_alert(title, size(width, px(200.)), parent, cx, move |main, _, cx| {
         (cx.new(|_| Choose { note, text, choices: choices.into(), main, answered: Rc::default() }), None)
     });
@@ -734,6 +737,75 @@ pub fn ask(title: String, text: String, choices: Vec<Choice>, enter: Option<usiz
                     on_close.set(true);
                     dismissed(window, cx);
                 }
+            })
+    });
+}
+
+/// macOS: `choose` as AppKit's alert (GPUI Kit's) in `window`, the buttons one above the
+/// other as an alert of three has them, the main one on top; Enter is it, Escape the last.
+fn alert_choose(title: String, note: Option<String>, text: String, choices: Vec<Choice>, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariant};
+    use gpui_kit::component::dialog::DialogFooter;
+    let choices: Rc<[Choice]> = choices.into();
+    let primary = choices.iter().position(|choice| matches!(choice.style, Style::Primary));
+    let last = choices.len().saturating_sub(1);
+    let order: Vec<usize> = primary.into_iter().chain((0..choices.len()).filter(|ix| Some(*ix) != primary)).collect();
+    // Closed first: what it does may open another dialog, or close the window.
+    let pick = {
+        let choices = choices.clone();
+        move |ix: usize, window: &mut Window, cx: &mut App| {
+            window.close_dialog(cx);
+            (choices[ix].run)(window, cx);
+        }
+    };
+    let pick = Rc::new(pick);
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let mac = cx.try_global::<gpui_kit::component::MacControls>().copied();
+        let buttons = order.iter().map(|&ix| {
+            let choice = &choices[ix];
+            let pick = pick.clone();
+            let button = Button::new(("choice", ix))
+                .label(choice.label.clone())
+                .h(px(28.))
+                .px(px(12.))
+                .rounded_full()
+                .w_full()
+                .on_click(move |_, window, cx| pick(ix, window, cx));
+            match (choice.style, mac) {
+                (Style::Primary, _) => button.primary(),
+                // Its fill as it is: a custom one's is faded.
+                (Style::Danger, Some(mac)) => button
+                    .with_variant(ButtonVariant::Custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(mac.destructive)
+                            .foreground(mac.destructive_text)
+                            .hover(mac.destructive)
+                            .active(mac.destructive.blend(black().opacity(0.12))),
+                    ))
+                    .bg(mac.destructive),
+                (Style::Danger, None) => button.danger(),
+                _ => button,
+            }
+        });
+        let muted = cx.theme().muted_foreground;
+        let description = v_flex()
+            .gap_2()
+            .children(note.clone().map(|note| div().text_xs().text_color(muted).child(note)))
+            .child(div().whitespace_normal().child(text.clone()));
+        let (ok, cancel) = (pick.clone(), pick.clone());
+        alert
+            .title(title.clone())
+            .description(description)
+            .footer(DialogFooter::new().flex_col().gap(px(8.)).children(buttons))
+            .on_ok(move |_, window, cx| {
+                if let Some(primary) = primary {
+                    ok(primary, window, cx);
+                }
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                cancel(last, window, cx);
+                false
             })
     });
 }
