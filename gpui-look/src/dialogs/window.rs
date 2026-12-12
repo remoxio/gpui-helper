@@ -415,12 +415,14 @@ pub fn question_with_check(
 
 /// A question's text, its check box under it.
 fn body(text: &str, check: Option<String>, ticked: Rc<Cell<bool>>) -> impl IntoElement + use<> {
-    let checked = ticked.get();
-    v_flex().gap_3().child(text.to_owned()).when_some(check, |body, label| {
-        body.child(Checkbox::new("question-check").label(label).checked(checked).on_click(move |checked: &bool, window, _| {
-            ticked.set(*checked);
-            window.refresh();
-        }))
+    v_flex().gap_3().child(text.to_owned()).when_some(check, |body, label| body.child(check_box(label, ticked)))
+}
+
+/// A question's check box, labelled `label`, its state in `ticked`.
+fn check_box(label: String, ticked: Rc<Cell<bool>>) -> Checkbox {
+    Checkbox::new("question-check").label(label).checked(ticked.get()).on_click(move |checked: &bool, window, _| {
+        ticked.set(*checked);
+        window.refresh();
     })
 }
 
@@ -652,11 +654,26 @@ pub enum Style {
 
 /// A button per choice under `text` in a dialog over `parent`, in Windows' order, Cancel last.
 pub fn choose(title: String, note: Option<String>, text: String, choices: Vec<Choice>, width: Pixels, parent: &mut Window, cx: &mut App) {
+    choose_with_check(title, note, text, None, choices, width, parent, cx)
+}
+
+/// `choose` with a check box under its text: its label, and its state for the choices to read.
+#[allow(clippy::too_many_arguments)]
+pub fn choose_with_check(
+    title: String,
+    note: Option<String>,
+    text: String,
+    check: Option<(String, Rc<Cell<bool>>)>,
+    choices: Vec<Choice>,
+    width: Pixels,
+    parent: &mut Window,
+    cx: &mut App,
+) {
     if cfg!(target_os = "macos") {
-        return alert_choose(title, note, text, choices, parent, cx);
+        return alert_choose(title, note, text, check, choices, parent, cx);
     }
     open_alert(title, size(width, px(200.)), parent, cx, move |main, _, cx| {
-        (cx.new(|_| Choose { note, text, choices: choices.into(), main, answered: Rc::default() }), None)
+        (cx.new(|_| Choose { note, text, check, choices: choices.into(), main, answered: Rc::default() }), None)
     });
 }
 
@@ -676,7 +693,7 @@ pub fn ask(title: String, text: String, choices: Vec<Choice>, enter: Option<usiz
                     }
                 })
                 .detach();
-                Choose { note: None, text, choices: choices.clone(), main, answered: answered.clone() }
+                Choose { note: None, text, check: None, choices: choices.clone(), main, answered: answered.clone() }
             });
             let ok = enter.and_then(|ix| choices.get(ix)).map(|choice| {
                 let run = choice.run.clone();
@@ -743,7 +760,7 @@ pub fn ask(title: String, text: String, choices: Vec<Choice>, enter: Option<usiz
 
 /// macOS: `choose` as AppKit's alert (GPUI Kit's) in `window`, the buttons one above the
 /// other as an alert of three has them, the main one on top; Enter is it, Escape the last.
-fn alert_choose(title: String, note: Option<String>, text: String, choices: Vec<Choice>, window: &mut Window, cx: &mut App) {
+fn alert_choose(title: String, note: Option<String>, text: String, check: Option<(String, Rc<Cell<bool>>)>, choices: Vec<Choice>, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariant};
     use gpui_kit::component::dialog::DialogFooter;
     let choices: Rc<[Choice]> = choices.into();
@@ -791,7 +808,8 @@ fn alert_choose(title: String, note: Option<String>, text: String, choices: Vec<
         let description = v_flex()
             .gap_2()
             .children(note.clone().map(|note| div().text_xs().text_color(muted).child(note)))
-            .child(div().whitespace_normal().child(text.clone()));
+            .child(div().whitespace_normal().child(text.clone()))
+            .children(check.clone().map(|(label, ticked)| div().pt_1().child(check_box(label, ticked))));
         let (ok, cancel) = (pick.clone(), pick.clone());
         alert
             .title(title.clone())
@@ -813,6 +831,7 @@ fn alert_choose(title: String, note: Option<String>, text: String, choices: Vec<
 struct Choose {
     note: Option<String>,
     text: String,
+    check: Option<(String, Rc<Cell<bool>>)>,
     choices: Rc<[Choice]>,
     main: Main,
     /// A choice was made: closing then is no dismissal.
@@ -880,6 +899,7 @@ impl Render for Choose {
                 .text_sm()
                 .children(self.note.clone().map(|note| div().text_xs().child(note)))
                 .child(div().id("choose-text").max_h(px(320.)).overflow_y_scrollbar().whitespace_normal().child(self.text.clone()))
+                .children(self.check.clone().map(|(label, ticked)| check_box(label, ticked)))
                 .child(row);
         }
         v_flex()
@@ -887,6 +907,7 @@ impl Render for Choose {
             .text_sm()
             .children(self.note.clone().map(|note| div().text_xs().child(note)))
             .child(div().id("choose-text").max_h(px(320.)).overflow_y_scrollbar().whitespace_normal().child(self.text.clone()))
+            .children(self.check.clone().map(|(label, ticked)| check_box(label, ticked)))
             // 16 px under the question, as a question's with OK and Cancel.
             .child(crate::dialogs::footer(cx).mt_1().flex_wrap().children(crate::dialogs::ordered(buttons)))
     }
