@@ -801,8 +801,10 @@ impl RenderOnce for Tab {
         // SparkCommander patch: Breeze's document-mode tabs, see `NativeControls`:
         // the selected one tinted by the selection, the others in the view colour.
         let native = cx.try_global::<crate::NativeControls>().copied();
+        // The style's own drawing, where its toolkit drew tabs (KDE's), comes first.
+        let drawn = cx.try_global::<crate::ToolkitControls>().is_some_and(|controls| controls.tabs.is_some());
         let breeze = match self.variant {
-            TabVariant::Tab => native.and_then(|native| native.tabs.map(|tabs| (tabs, native.button_text))),
+            TabVariant::Tab if !drawn => native.and_then(|native| native.tabs.map(|tabs| (tabs, native.button_text))),
             _ => None,
         };
         if let Some(([selected, others, _], text)) = breeze {
@@ -1108,6 +1110,7 @@ impl RenderOnce for Tab {
             .items_center()
             .flex_shrink_0()
             .h(height)
+            .when_some(gtk.as_ref().and_then(|(_, tabs)| tabs.min_width), |this, width| this.min_w(width))
             // A folder tab's curves reach past its bounds.
             .when(!folder, |this| this.overflow_hidden())
             .map(|this| match self.size {

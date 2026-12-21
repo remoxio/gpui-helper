@@ -5,6 +5,8 @@
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOptionButton>
+#include <QStyleOptionTab>
+#include <QTabBar>
 #include <cstdio>
 
 static double scale = 1;
@@ -113,6 +115,44 @@ int main(int argc, char **argv) {
             style->drawPrimitive(QStyle::PE_IndicatorTabClose, &option, &painter, nullptr);
         });
         put(QByteArray("tabclose.") + STATES[state], image);
+    }
+    // Tabs as a QTabWidget's bar has them: each state cut into ends and a middle strip, plus sizes.
+    {
+        QTabBar bar;
+        QStyleOptionTab option;
+        option.initFrom(&bar);
+        option.text = "Tab";
+        option.shape = QTabBar::RoundedNorth;
+        option.position = QStyleOptionTab::Middle;
+        QSize tab = style->sizeFromContents(QStyle::CT_TabBarTab, &option, QSize(option.fontMetrics.horizontalAdvance("Tab"), option.fontMetrics.height()), &bar);
+        int height = tab.height(), width = height * 3, full = width + height * 2;
+        static const char *const NAMES[] = {"normal", "hovered", "selected"};
+        for (int i = 0; i < 3; i++) {
+            set_state(option, i == 1 ? Hovered : Normal, palette);
+            if (i == 2) option.state |= QStyle::State_Selected;
+            option.rect = QRect(0, 0, width, height);
+            QImage image = drawn(QSize(full, height), [&](QPainter &painter) {
+                QStyleOptionTabBarBase base;
+                base.initFrom(&bar);
+                base.shape = QTabBar::RoundedNorth;
+                base.rect = QRect(0, 0, full, height);
+                base.tabBarRect = option.rect;
+                base.selectedTabRect = i == 2 ? option.rect : QRect();
+                style->drawPrimitive(QStyle::PE_FrameTabBarBase, &base, &painter, &bar);
+                style->drawControl(QStyle::CE_TabBarTabShape, &option, &painter, &bar);
+            });
+            int span = width * scale + 0.5, end = height / 2. * scale + 0.5, strip = 4;
+            QByteArray name = QByteArray("tab.") + NAMES[i];
+            put(name + ".left", image.copy(0, 0, end, image.height()));
+            put(name + ".middle", image.copy(span / 2 - strip / 2, 0, strip, image.height()));
+            put(name + ".right", image.copy(span - end, 0, end, image.height()));
+            if (i == 0) put("tabbar", image.copy(image.width() - int(height * scale), 0, strip, image.height()));
+            QColor text = option.palette.color(QPalette::WindowText);
+            std::printf("color %s %02x%02x%02x\n", name.constData(), text.red(), text.green(), text.blue());
+        }
+        // The narrowest tab the style allows, as an empty one is.
+        QSize narrowest = style->sizeFromContents(QStyle::CT_TabBarTab, &option, QSize(0, option.fontMetrics.height()), &bar);
+        std::printf("size tab.height %d\nsize tab.inset %d\nsize tab.min_width %d\n", height, style->pixelMetric(QStyle::PM_TabBarTabHSpace, &option, &bar) / 2, narrowest.width());
     }
     std::printf("end\n");
     return 0;

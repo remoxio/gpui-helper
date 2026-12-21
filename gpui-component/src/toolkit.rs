@@ -92,6 +92,8 @@ pub struct ToolkitTabs {
     pub height: Pixels,
     pub inset: Pixels,
     pub text: [Hsla; 3],
+    /// Qt's: the narrowest tab the style allows.
+    pub min_width: Option<Pixels>,
 }
 
 /// A control's look when normal, hovered, pressed and disabled.

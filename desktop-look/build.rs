@@ -8,9 +8,9 @@ fn main() {
     if !["linux", "freebsd"].contains(&os.as_str()) || env::var("TARGET").ok() != env::var("HOST").ok() {
         return;
     }
-    // OUT_DIR is <profile>/build/desktop-look-<hash>/out.
+    // OUT_DIR is <profile>/build/desktop-look-<hash>/out, or <profile>/build/desktop-look/<hash>/out in newer Cargo.
     let out = env::var("OUT_DIR").unwrap();
-    let Some(beside) = Path::new(&out).ancestors().nth(3) else {
+    let Some(beside) = Path::new(&out).ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build")).and_then(Path::parent) else {
         return;
     };
     let helpers = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("helpers");

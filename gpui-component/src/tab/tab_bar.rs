@@ -425,7 +425,7 @@ impl RenderOnce for TabBar {
         let shared = mac.is_some() || gnome.is_some();
         // SparkCommander patch: GTK's notebook bar, see `ToolkitControls::tabs`: the theme's drawing.
         let gtk = match self.variant {
-            TabVariant::Tab if mac.is_none() && !cx.has_global::<crate::NativeControls>() => {
+            TabVariant::Tab if mac.is_none() => {
                 cx.try_global::<crate::ToolkitControls>().and_then(|controls| controls.tabs.as_ref().map(|tabs| tabs.bar.clone()))
             }
             _ => None,

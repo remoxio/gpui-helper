@@ -471,6 +471,7 @@ fn toolkit_tabs(
         height: px(*sizes.get("tab.height")?),
         inset: px(*sizes.get("tab.inset")?),
         text: [text[0]?, text[1]?, text[2]?],
+        min_width: sizes.get("tab.min_width").map(|width| px(*width)),
     })
 }
 
