@@ -49,6 +49,32 @@ static void set_state(QStyleOption &option, State state, const QPalette &palette
     if (state == Hovered) option.state |= QStyle::State_MouseOver;
 }
 
+// An image's left end, a middle strip the app stretches and its right end.
+static void put_cut(const QByteArray &name, const QImage &image) {
+    int width = image.width(), height = image.height(), end = height / 2, strip = 4;
+    put(name + ".left", image.copy(0, 0, end, height));
+    put(name + ".middle", image.copy(width / 2 - strip / 2, 0, strip, height));
+    put(name + ".right", image.copy(width - end, 0, end, height));
+}
+
+// Push buttons `height` high, plain and default, each state four times as wide as high.
+static void push_buttons(QStyle *style, const QPalette &palette, int height, const QByteArray &prefix) {
+    QSize button(height * 4, height);
+    for (bool is_default : {false, true}) {
+        for (State state : {Normal, Hovered, Pressed, Disabled}) {
+            QStyleOptionButton option;
+            set_state(option, state, palette);
+            option.state |= state == Pressed ? QStyle::State_Sunken : QStyle::State_Raised;
+            if (is_default) option.features |= QStyleOptionButton::DefaultButton;
+            option.rect = QRect(QPoint(), button);
+            QImage image = drawn(button, [&](QPainter &painter) {
+                style->drawControl(QStyle::CE_PushButtonBevel, &option, &painter, nullptr);
+            });
+            put_cut(prefix + (is_default ? "default." : "plain.") + STATES[state], image);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     // The KDE platform theme reads the user's style, colours and fonts.
@@ -84,25 +110,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    // A button four times as wide as high, cut into its ends and a middle strip the app stretches.
-    QSize button(button_height * 4, button_height);
-    for (bool is_default : {false, true}) {
-        for (State state : {Normal, Hovered, Pressed, Disabled}) {
-            QStyleOptionButton option;
-            set_state(option, state, palette);
-            option.state |= state == Pressed ? QStyle::State_Sunken : QStyle::State_Raised;
-            if (is_default) option.features |= QStyleOptionButton::DefaultButton;
-            option.rect = QRect(QPoint(), button);
-            QImage image = drawn(button, [&](QPainter &painter) {
-                style->drawControl(QStyle::CE_PushButtonBevel, &option, &painter, nullptr);
-            });
-            int width = image.width(), height = image.height(), end = height / 2, strip = 4;
-            QByteArray name = QByteArray("button.") + (is_default ? "default." : "plain.") + STATES[state];
-            put(name + ".left", image.copy(0, 0, end, height));
-            put(name + ".middle", image.copy(width / 2 - strip / 2, 0, strip, height));
-            put(name + ".right", image.copy(width - end, 0, end, height));
-        }
-    }
+    push_buttons(style, palette, button_height, "button.");
     // A toolbar's flat button (QToolButton, auto-raised), cut as the push button is, plus its size
     // with the toolbar's icons and text beside them.
     {
@@ -121,21 +129,22 @@ int main(int argc, char **argv) {
         option.text = QString();
         option.iconSize = QSize();
         option.rect = QRect(QPoint(), size);
-        for (State state : {Normal, Hovered, Pressed, Disabled}) {
-            set_state(option, state, palette);
-            option.state |= QStyle::State_AutoRaise;
-            if (state == Hovered) option.state |= QStyle::State_Raised;
-            if (state == Pressed) option.state |= QStyle::State_Sunken | QStyle::State_MouseOver;
-            option.activeSubControls = state == Pressed ? QStyle::SC_ToolButton : QStyle::SC_None;
-            QImage image = drawn(size, [&](QPainter &painter) {
-                style->drawComplexControl(QStyle::CC_ToolButton, &option, &painter, nullptr);
-            });
-            int width = image.width(), height = image.height(), end = height / 2, strip = 4;
-            QByteArray name = QByteArray("button.tool.") + STATES[state];
-            put(name + ".left", image.copy(0, 0, end, height));
-            put(name + ".middle", image.copy(width / 2 - strip / 2, 0, strip, height));
-            put(name + ".right", image.copy(width - end, 0, end, height));
+        for (bool on : {false, true}) {
+            for (State state : {Normal, Hovered, Pressed, Disabled}) {
+                set_state(option, state, palette);
+                option.state |= QStyle::State_AutoRaise;
+                if (on) option.state |= QStyle::State_On;
+                if (state == Hovered) option.state |= QStyle::State_Raised;
+                if (state == Pressed) option.state |= QStyle::State_Sunken | QStyle::State_MouseOver;
+                option.activeSubControls = state == Pressed ? QStyle::SC_ToolButton : QStyle::SC_None;
+                QImage image = drawn(size, [&](QPainter &painter) {
+                    style->drawComplexControl(QStyle::CC_ToolButton, &option, &painter, nullptr);
+                });
+                put_cut(QByteArray(on ? "button.tool_on." : "button.tool.") + STATES[state], image);
+            }
         }
+        // Push buttons as tall, for a toolbar's.
+        push_buttons(style, palette, tool.height(), "button.tall.");
     }
     // A tab's close button, as QTabBar's: raised under the pointer, sunken pressed.
     QSize close(style->pixelMetric(QStyle::PM_TabCloseIndicatorWidth), style->pixelMetric(QStyle::PM_TabCloseIndicatorHeight));

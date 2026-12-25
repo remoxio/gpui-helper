@@ -746,17 +746,22 @@ impl RenderOnce for Button {
         let toggle = (self.variant == ButtonVariant::Ghost && selected)
             .then(|| crate::toolkit::drawn(cx, |controls| controls.toggle.as_ref()))
             .flatten();
-        let selected_style = match toggle.is_some() {
+        // SparkCommander patch: a flat button as the Qt style draws a tool button, see `ToolkitTool`.
+        let qt_tool = (self.variant == ButtonVariant::Ghost)
+            .then(|| cx.try_global::<crate::ToolkitControls>())
+            .flatten()
+            .and_then(|controls| Some((controls.scale, controls.tool.clone()?)));
+        let selected_style = match toggle.is_some() || qt_tool.is_some() {
             true => ButtonVariantStyle { bg: cx.theme().transparent.into(), ..style.selected(self.outline, cx) },
             false => style.selected(self.outline, cx),
         };
         let disabled_style = style.disabled(self.outline, cx);
-        // SparkCommander patch: a flat button as the Qt style draws a tool button, see `ToolkitTool`.
-        let qt_tool = (self.variant == ButtonVariant::Ghost && !selected)
-            .then(|| cx.try_global::<crate::ToolkitControls>())
-            .flatten()
-            .and_then(|controls| Some((controls.scale, controls.tool.clone()?)));
-        let tool_size = qt_tool.as_ref().filter(|_| self.tool_button).map(|(_, tool)| tool.clone());
+        let tool_size = match (&qt_tool, &qt) {
+            (Some((_, tool)), _) => Some(tool.clone()),
+            (None, Some(qt)) => qt.tool.clone(),
+            _ => None,
+        }
+        .filter(|_| self.tool_button);
         let icon_size = self.icon_size.or(tool_size.as_ref().map(|tool| Size::Size(tool.icon))).unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
@@ -1012,14 +1017,18 @@ impl RenderOnce for Button {
             )
         })
         .when_some(qt.as_ref(), |this, qt| {
-            let parts = &qt.button[qt_default as usize];
+            let parts = match &qt.tool {
+                Some(tool) if self.tool_button => &tool.push[qt_default as usize],
+                _ => &qt.button[qt_default as usize],
+            };
             this.child(crate::toolkit::layers(crate::toolkit::BUTTON, disabled, |state| {
                 crate::toolkit::button_layer(qt, parts, state)
             }))
         })
         .when_some(qt_tool, |this, (scale, tool)| {
             this.child(crate::toolkit::layers(crate::toolkit::BUTTON, disabled, |state| {
-                crate::toolkit::slices(scale, tool.parts.clone().map(|part| part.0[state].clone()))
+                let parts = if selected { &tool.checked } else { &tool.parts };
+                crate::toolkit::slices(scale, parts.clone().map(|part| part.0[state].clone()))
             }))
         })
         .when_some(toggle, |this, (scale, (image, corner))| {

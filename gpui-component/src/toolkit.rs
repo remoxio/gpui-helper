@@ -36,11 +36,14 @@ pub struct ToolkitControls {
 }
 
 /// A toolbar's flat button as the Qt style draws it: each state's left end,
-/// middle strip and right end; its height, icon size and side inset with the
-/// toolbar's icons, for buttons asked to be `Button::tool_button`.
+/// middle strip and right end, unchecked and checked; push buttons (plain,
+/// default) as tall; its height, icon size and side inset with the toolbar's
+/// icons, for buttons asked to be `Button::tool_button`.
 #[derive(Clone)]
 pub struct ToolkitTool {
     pub parts: [StateImages; 3],
+    pub checked: [StateImages; 3],
+    pub push: [[StateImages; 3]; 2],
     pub height: Pixels,
     pub icon: Pixels,
     pub inset: Pixels,
