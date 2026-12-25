@@ -31,6 +31,19 @@ pub struct ToolkitControls {
     pub combo: Option<ToolkitCombo>,
     /// GTK's flat toggle button checked (a toolbar's), drawn whole, and its corners' size, kept as the rest stretches.
     pub toggle: Option<(Arc<RenderImage>, Pixels)>,
+    /// The Qt style's flat tool button, where it draws one.
+    pub tool: Option<ToolkitTool>,
+}
+
+/// A toolbar's flat button as the Qt style draws it: each state's left end,
+/// middle strip and right end; its height, icon size and side inset with the
+/// toolbar's icons, for buttons asked to be `Button::tool_button`.
+#[derive(Clone)]
+pub struct ToolkitTool {
+    pub parts: [StateImages; 3],
+    pub height: Pixels,
+    pub icon: Pixels,
+    pub inset: Pixels,
 }
 
 /// GTK's text field: the entry normal, focused and disabled, drawn whole (its

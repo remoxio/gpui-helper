@@ -278,6 +278,7 @@ pub struct Button {
     content_style: StyleRefinement,
     icon_size: Option<Size>,
     compact: bool,
+    tool_button: bool,
     tooltip: Option<(
         SharedString,
         Option<(Rc<Box<dyn gpui::Action>>, Option<SharedString>)>,
@@ -341,6 +342,7 @@ impl Button {
             on_hover: None,
             loading: false,
             compact: false,
+            tool_button: false,
             outline: false,
             loading_icon: None,
             dropdown_caret: false,
@@ -521,6 +523,13 @@ impl Button {
         self
     }
 
+    /// A toolbar's button: where the Qt style draws tool buttons, as tall as
+    /// its with the toolbar's icons, see `ToolkitTool`.
+    pub fn tool_button(mut self) -> Self {
+        self.tool_button = true;
+        self
+    }
+
     /// Add click handler.
     pub fn on_click(
         mut self,
@@ -664,7 +673,7 @@ impl Sizable for Button {
     }
 
     fn prepare_for_toolbar(self) -> Self {
-        self.ghost().compact()
+        self.ghost().compact().tool_button()
     }
 }
 
@@ -742,7 +751,13 @@ impl RenderOnce for Button {
             false => style.selected(self.outline, cx),
         };
         let disabled_style = style.disabled(self.outline, cx);
-        let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
+        // SparkCommander patch: a flat button as the Qt style draws a tool button, see `ToolkitTool`.
+        let qt_tool = (self.variant == ButtonVariant::Ghost && !selected)
+            .then(|| cx.try_global::<crate::ToolkitControls>())
+            .flatten()
+            .and_then(|controls| Some((controls.scale, controls.tool.clone()?)));
+        let tool_size = qt_tool.as_ref().filter(|_| self.tool_button).map(|(_, tool)| tool.clone());
+        let icon_size = self.icon_size.or(tool_size.as_ref().map(|tool| Size::Size(tool.icon))).unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
         });
@@ -830,6 +845,11 @@ impl RenderOnce for Button {
                     }
                 }
             })
+            .when_some(tool_size.as_ref(), |this, tool| match self.label.is_none() && children.is_empty() {
+                true => this.size(tool.height),
+                false => this.h(tool.height).px(tool.inset),
+            })
+            .when(qt_tool.is_some(), |this| this.relative().group(crate::toolkit::BUTTON))
             .when(border_corners.top_left, |this| this.rounded_tl(rounding))
             .when(border_corners.top_right, |this| this.rounded_tr(rounding))
             .when(border_corners.bottom_left, |this| this.rounded_bl(rounding))
@@ -851,7 +871,7 @@ impl RenderOnce for Button {
                     .when(normal_style.underline, |this| this.text_decoration_1())
                     // A loading button keeps its normal colors, but must not react
                     // to the pointer, it is not waiting for another click.
-                    .when(interactive, |this| {
+                    .when(interactive && qt_tool.is_none(), |this| {
                         this.active(|this| {
                             let active_style = style.active(self.outline, cx);
                             this.bg(active_style.bg)
@@ -869,7 +889,7 @@ impl RenderOnce for Button {
                 // Always register the hover style: GPUI only refreshes the cached
                 // hover state while one is present. If a selected button skipped it,
                 // the stale state would keep hover colors after unselecting.
-                if !interactive || selected {
+                if !interactive || selected || qt_tool.is_some() {
                     return this;
                 }
                 let hover_style = style.hovered(self.outline, cx);
@@ -995,6 +1015,11 @@ impl RenderOnce for Button {
             let parts = &qt.button[qt_default as usize];
             this.child(crate::toolkit::layers(crate::toolkit::BUTTON, disabled, |state| {
                 crate::toolkit::button_layer(qt, parts, state)
+            }))
+        })
+        .when_some(qt_tool, |this, (scale, tool)| {
+            this.child(crate::toolkit::layers(crate::toolkit::BUTTON, disabled, |state| {
+                crate::toolkit::slices(scale, tool.parts.clone().map(|part| part.0[state].clone()))
             }))
         })
         .when_some(toggle, |this, (scale, (image, corner))| {

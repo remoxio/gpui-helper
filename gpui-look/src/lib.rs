@@ -373,6 +373,7 @@ fn toolkit_controls(drawn: &mut desktop_look::toolkit_style::Drawn, scale: f32) 
         let [left, middle, right] = ["left", "middle", "right"].map(|part| states(&format!("button.{kind}.{{}}.{part}")));
         Some([left?, middle?, right?])
     };
+    let tool = button("tool");
     let button = [button("plain")?, button("default")?];
     let checkbox = [states("checkbox.off.{}")?, states("checkbox.on.{}")?];
     let radio = states("radio.off.{}").zip(states("radio.on.{}")).map(|(off, on)| [off, on]);
@@ -393,7 +394,10 @@ fn toolkit_controls(drawn: &mut desktop_look::toolkit_style::Drawn, scale: f32) 
         Some(ToolkitCombo { images, text: [text[0]?, text[1]?, text[2]?, text[3]?], inset: size("combo.inset")?, arrow: size("combo.arrow")? })
     });
     let toggle = toggle.zip(size("toolbutton.corner"));
-    Some(ToolkitControls { scale, checkbox, button, tab_close, tabs, menus, radio, field, combo, toggle })
+    let tool = tool.and_then(|parts| {
+        Some(gpui_kit::component::ToolkitTool { parts, height: size("toolbutton.height")?, icon: size("toolbutton.icon")?, inset: size("toolbutton.inset")? })
+    });
+    Some(ToolkitControls { scale, checkbox, button, tab_close, tabs, menus, radio, field, combo, toggle, tool })
 }
 
 /// The GTK theme's `.sidebar` fill (Thunar's, Nemo's), in its colours (`dark` as they are).

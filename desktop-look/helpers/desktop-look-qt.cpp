@@ -6,6 +6,7 @@
 #include <QStyle>
 #include <QStyleOptionButton>
 #include <QStyleOptionTab>
+#include <QStyleOptionToolButton>
 #include <QTabBar>
 #include <cstdio>
 
@@ -97,6 +98,40 @@ int main(int argc, char **argv) {
             });
             int width = image.width(), height = image.height(), end = height / 2, strip = 4;
             QByteArray name = QByteArray("button.") + (is_default ? "default." : "plain.") + STATES[state];
+            put(name + ".left", image.copy(0, 0, end, height));
+            put(name + ".middle", image.copy(width / 2 - strip / 2, 0, strip, height));
+            put(name + ".right", image.copy(width - end, 0, end, height));
+        }
+    }
+    // A toolbar's flat button (QToolButton, auto-raised), cut as the push button is, plus its size
+    // with the toolbar's icons and text beside them.
+    {
+        QStyleOptionToolButton option;
+        option.toolButtonStyle = Qt::ToolButtonTextBesideIcon;
+        int icon = style->pixelMetric(QStyle::PM_ToolBarIconSize);
+        option.iconSize = QSize(icon, icon);
+        option.text = "Tool";
+        option.subControls = QStyle::SC_ToolButton;
+        set_state(option, Normal, palette);
+        QFontMetrics metrics(app.font());
+        QSize contents(icon + 4 + metrics.horizontalAdvance(option.text), qMax(icon, metrics.height()));
+        QSize tool = style->sizeFromContents(QStyle::CT_ToolButton, &option, contents, nullptr);
+        std::printf("size toolbutton.height %d\nsize toolbutton.icon %d\nsize toolbutton.inset %d\n", tool.height(), icon, (tool.width() - contents.width()) / 2);
+        QSize size(tool.height() * 4, tool.height());
+        option.text = QString();
+        option.iconSize = QSize();
+        option.rect = QRect(QPoint(), size);
+        for (State state : {Normal, Hovered, Pressed, Disabled}) {
+            set_state(option, state, palette);
+            option.state |= QStyle::State_AutoRaise;
+            if (state == Hovered) option.state |= QStyle::State_Raised;
+            if (state == Pressed) option.state |= QStyle::State_Sunken | QStyle::State_MouseOver;
+            option.activeSubControls = state == Pressed ? QStyle::SC_ToolButton : QStyle::SC_None;
+            QImage image = drawn(size, [&](QPainter &painter) {
+                style->drawComplexControl(QStyle::CC_ToolButton, &option, &painter, nullptr);
+            });
+            int width = image.width(), height = image.height(), end = height / 2, strip = 4;
+            QByteArray name = QByteArray("button.tool.") + STATES[state];
             put(name + ".left", image.copy(0, 0, end, height));
             put(name + ".middle", image.copy(width / 2 - strip / 2, 0, strip, height));
             put(name + ".right", image.copy(width - end, 0, end, height));
