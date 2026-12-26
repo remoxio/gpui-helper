@@ -1,6 +1,7 @@
 // desktop-look-qt <scale> <button height>: Qt-drawn controls to stdout, "image" headers + RGBA.
 
 #include <QApplication>
+#include <QIcon>
 #include <QImage>
 #include <QPainter>
 #include <QStyle>
@@ -55,6 +56,20 @@ static void put_cut(const QByteArray &name, const QImage &image) {
     put(name + ".left", image.copy(0, 0, end, height));
     put(name + ".middle", image.copy(width / 2 - strip / 2, 0, strip, height));
     put(name + ".right", image.copy(width - end, 0, end, height));
+}
+
+// How tall the icon theme draws its toolbar glyphs inside the `size` slot (Breeze: 16 in 22).
+static int glyph(int size) {
+    int tallest = 0;
+    for (const char *name : {"document-new", "edit-delete", "mail-reply-sender", "folder"}) {
+        QImage image = QIcon::fromTheme(name).pixmap(size, size).toImage().convertToFormat(QImage::Format_ARGB32);
+        int top = image.height(), bottom = -1;
+        for (int y = 0; y < image.height(); y++)
+            for (int x = 0; x < image.width(); x++)
+                if (qAlpha(image.pixel(x, y))) top = qMin(top, y), bottom = qMax(bottom, y);
+        tallest = qMax(tallest, bottom - top + 1);
+    }
+    return tallest ? tallest : size;
 }
 
 // Push buttons `height` high, plain and default, each state four times as wide as high.
@@ -124,7 +139,7 @@ int main(int argc, char **argv) {
         QFontMetrics metrics(app.font());
         QSize contents(icon + 4 + metrics.horizontalAdvance(option.text), qMax(icon, metrics.height()));
         QSize tool = style->sizeFromContents(QStyle::CT_ToolButton, &option, contents, nullptr);
-        std::printf("size toolbutton.height %d\nsize toolbutton.icon %d\nsize toolbutton.inset %d\n", tool.height(), icon, (tool.width() - contents.width()) / 2);
+        std::printf("size toolbutton.height %d\nsize toolbutton.icon %d\nsize toolbutton.inset %d\nsize toolbutton.glyph %d\n", tool.height(), icon, (tool.width() - contents.width()) / 2, glyph(icon));
         QSize size(tool.height() * 4, tool.height());
         option.text = QString();
         option.iconSize = QSize();

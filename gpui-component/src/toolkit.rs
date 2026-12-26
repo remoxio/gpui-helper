@@ -47,6 +47,8 @@ pub struct ToolkitTool {
     pub height: Pixels,
     pub icon: Pixels,
     pub inset: Pixels,
+    /// How tall the icon theme's glyphs are inside the `icon` slot.
+    pub glyph: Pixels,
 }
 
 /// GTK's text field: the entry normal, focused and disabled, drawn whole (its

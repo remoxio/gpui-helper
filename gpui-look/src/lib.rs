@@ -402,6 +402,7 @@ fn toolkit_controls(drawn: &mut desktop_look::toolkit_style::Drawn, scale: f32) 
             height: size("toolbutton.height")?,
             icon: size("toolbutton.icon")?,
             inset: size("toolbutton.inset")?,
+            glyph: size("toolbutton.glyph")?,
         })
     });
     Some(ToolkitControls { scale, checkbox, button, tab_close, tabs, menus, radio, field, combo, toggle, tool })

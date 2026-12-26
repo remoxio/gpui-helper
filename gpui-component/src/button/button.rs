@@ -762,7 +762,7 @@ impl RenderOnce for Button {
             _ => None,
         }
         .filter(|_| self.tool_button);
-        let icon_size = self.icon_size.or(tool_size.as_ref().map(|tool| Size::Size(tool.icon))).unwrap_or_else(|| match self.size {
+        let icon_size = self.icon_size.or(tool_size.as_ref().map(|tool| Size::Size(tool.glyph))).unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
         });
@@ -939,11 +939,12 @@ impl RenderOnce for Button {
             })
             .refine_style(&self.content_style)
             .when_some(icon, |this, icon| {
-                this.child(
-                    icon.loading_icon(self.loading_icon)
-                        .loading(self.loading)
-                        .with_size(icon_size),
-                )
+                let icon = icon.loading_icon(self.loading_icon).loading(self.loading).with_size(icon_size);
+                match tool_size.as_ref() {
+                    // The glyph sits centred in the toolbar's icon slot, as Qt lays it out.
+                    Some(tool) => this.child(div().flex_none().w(tool.icon).flex().justify_center().child(icon)),
+                    None => this.child(icon),
+                }
             })
             .when_some(self.label, |this, label| {
                 this.child(
