@@ -332,6 +332,7 @@ struct ToolkitDrawn {
 impl Global for ToolkitDrawn {}
 
 /// Controls as the desktop's Qt or GTK 3 theme draws them, once drawn; the app's own until then.
+/// Qt draws them in the app's light or dark look: call it again as that changes.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn draw_toolkit_controls(window: &Window, cx: &mut App) {
     if desktop_look::toolkit_style::helper().is_none() {
@@ -341,8 +342,9 @@ pub fn draw_toolkit_controls(window: &Window, cx: &mut App) {
     // Buttons are 2 rem high.
     let height = (f32::from(cx.theme().font_size) * 2.).round() as u32;
     let toolbar = cx.try_global::<ToolbarLayout>().copied().unwrap_or_default();
+    let dark = cx.theme().mode.is_dark();
     cx.spawn(async move |cx| {
-        let draw = move || desktop_look::toolkit_style::draw_with_toolbar(scale, height, toolbar.icon, toolbar.under);
+        let draw = move || desktop_look::toolkit_style::draw_with_toolbar(scale, height, toolbar.icon, toolbar.under, Some(dark));
         let drawn = cx.background_executor().spawn(async move { draw() }).await;
         let controls = match drawn {
             Ok(mut drawn) => toolkit_controls(&mut drawn, scale).map(|controls| (drawn.dark, controls)),

@@ -1,6 +1,9 @@
-// desktop-look-qt <scale> <button height> [<toolbar icon size, 0 the style's> [under]]: Qt-drawn controls to stdout, "image" headers + RGBA.
+// desktop-look-qt <scale> <button height> [<toolbar icon size, 0 the style's> [under [light|dark]]]: Qt-drawn controls to stdout, "image" headers + RGBA.
 
 #include <QApplication>
+#include <QFile>
+#include <QHash>
+#include <QStandardPaths>
 #include <QIcon>
 #include <QImage>
 #include <QPainter>
@@ -72,6 +75,49 @@ static int glyph(int size) {
     return tallest ? tallest : size;
 }
 
+// Breeze Light's or Dark's colours as KDE's platform theme sets them, for the other look than the desktop's.
+static bool scheme_palette(bool dark, QPalette &palette) {
+    QString path = QStandardPaths::locate(QStandardPaths::GenericDataLocation, dark ? "color-schemes/BreezeDark.colors" : "color-schemes/BreezeLight.colors");
+    QFile file(path);
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly)) return false;
+    QHash<QString, QColor> colors;
+    QString group;
+    while (!file.atEnd()) {
+        QString line = QString::fromUtf8(file.readLine()).trimmed();
+        if (line.startsWith('[')) group = line;
+        else if (int at = line.indexOf('='); at > 0) {
+            QStringList rgb = line.mid(at + 1).split(',');
+            if (rgb.size() >= 3) colors.insert(group + line.left(at), QColor(rgb[0].toInt(), rgb[1].toInt(), rgb[2].toInt()));
+        }
+    }
+    auto color = [&](const char *set, const char *key) { return colors.value(QString("[Colors:%1]%2").arg(set, key)); };
+    if (!color("Window", "BackgroundNormal").isValid()) return false;
+    for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+        bool off = group == QPalette::Disabled;
+        auto text = [&](const char *set) { return color(set, off ? "ForegroundInactive" : "ForegroundNormal"); };
+        palette.setColor(group, QPalette::Window, color("Window", "BackgroundNormal"));
+        palette.setColor(group, QPalette::WindowText, text("Window"));
+        palette.setColor(group, QPalette::Base, color("View", "BackgroundNormal"));
+        palette.setColor(group, QPalette::AlternateBase, color("View", "BackgroundAlternate"));
+        palette.setColor(group, QPalette::Text, text("View"));
+        palette.setColor(group, QPalette::Button, color("Button", "BackgroundNormal"));
+        palette.setColor(group, QPalette::ButtonText, text("Button"));
+        palette.setColor(group, QPalette::Highlight, color("Selection", "BackgroundNormal"));
+        palette.setColor(group, QPalette::HighlightedText, color("Selection", "ForegroundNormal"));
+        palette.setColor(group, QPalette::ToolTipBase, color("Tooltip", "BackgroundNormal"));
+        palette.setColor(group, QPalette::ToolTipText, color("Tooltip", "ForegroundNormal"));
+        palette.setColor(group, QPalette::Link, color("View", "ForegroundLink"));
+        palette.setColor(group, QPalette::LinkVisited, color("View", "ForegroundVisited"));
+        QColor button = color("Button", "BackgroundNormal");
+        palette.setColor(group, QPalette::Light, button.lighter(150));
+        palette.setColor(group, QPalette::Midlight, button.lighter(115));
+        palette.setColor(group, QPalette::Mid, button.darker(130));
+        palette.setColor(group, QPalette::Dark, button.darker(200));
+        palette.setColor(group, QPalette::Shadow, QColor(0, 0, 0));
+    }
+    return true;
+}
+
 // Push buttons `height` high, plain and default, each state four times as wide as high.
 static void push_buttons(QStyle *style, const QPalette &palette, int height, const QByteArray &prefix) {
     QSize button(height * 4, height);
@@ -96,7 +142,7 @@ int main(int argc, char **argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) qputenv("QT_QPA_PLATFORMTHEME", "kde");
     QApplication app(argc, argv);
     if (argc < 3) {
-        std::fprintf(stderr, "usage: desktop-look-qt <scale> <button height> [<toolbar icon size> [under]]\n");
+        std::fprintf(stderr, "usage: desktop-look-qt <scale> <button height> [<toolbar icon size> [under [light|dark]]]\n");
         return 2;
     }
     // Qt has set the user's locale: a decimal comma would cut "1.25" short.
@@ -107,6 +153,10 @@ int main(int argc, char **argv) {
     bool under = argc > 4 && QByteArray(argv[4]) == "under";
     QStyle *style = app.style();
     QPalette palette = app.palette();
+    if (argc > 5) {
+        bool dark = QByteArray(argv[5]) == "dark";
+        if ((palette.color(QPalette::Window).lightness() < 128) != dark && scheme_palette(dark, palette)) app.setPalette(palette);
+    }
 
     std::printf("desktop-look-qt 1\nstyle %s\n", qPrintable(style->name()));
     std::printf("dark %d\n", palette.color(QPalette::Window).lightness() < 128 ? 1 : 0);
