@@ -311,6 +311,16 @@ fn mac_color(dark: bool, color: fn() -> objc2::rc::Retained<objc2_app_kit::NSCol
     Some(r << 16 | g << 8 | b)
 }
 
+/// How the app's toolbar lays out Qt's tool buttons: `icon` px icons (the style's when none),
+/// text under them when `under`. Set it before `draw_toolkit_controls`.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct ToolbarLayout {
+    pub icon: Option<u32>,
+    pub under: bool,
+}
+
+impl gpui_kit::Global for ToolbarLayout {}
+
 /// The controls as the desktop's toolkit drew them, and whether in dark colours.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 struct ToolkitDrawn {
@@ -330,8 +340,10 @@ pub fn draw_toolkit_controls(window: &Window, cx: &mut App) {
     let scale = window.scale_factor();
     // Buttons are 2 rem high.
     let height = (f32::from(cx.theme().font_size) * 2.).round() as u32;
+    let toolbar = cx.try_global::<ToolbarLayout>().copied().unwrap_or_default();
     cx.spawn(async move |cx| {
-        let drawn = cx.background_executor().spawn(async move { desktop_look::toolkit_style::draw(scale, height) }).await;
+        let draw = move || desktop_look::toolkit_style::draw_with_toolbar(scale, height, toolbar.icon, toolbar.under);
+        let drawn = cx.background_executor().spawn(async move { draw() }).await;
         let controls = match drawn {
             Ok(mut drawn) => toolkit_controls(&mut drawn, scale).map(|controls| (drawn.dark, controls)),
             Err(err) => {
@@ -403,6 +415,7 @@ fn toolkit_controls(drawn: &mut desktop_look::toolkit_style::Drawn, scale: f32) 
             icon: size("toolbutton.icon")?,
             inset: size("toolbutton.inset")?,
             glyph: size("toolbutton.glyph")?,
+            under: sizes.get("toolbutton.under").is_some_and(|under| *under > 0.),
         })
     });
     Some(ToolkitControls { scale, checkbox, button, tab_close, tabs, menus, radio, field, combo, toggle, tool })

@@ -1,4 +1,4 @@
-// desktop-look-qt <scale> <button height>: Qt-drawn controls to stdout, "image" headers + RGBA.
+// desktop-look-qt <scale> <button height> [<toolbar icon size, 0 the style's> [under]]: Qt-drawn controls to stdout, "image" headers + RGBA.
 
 #include <QApplication>
 #include <QIcon>
@@ -96,13 +96,15 @@ int main(int argc, char **argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) qputenv("QT_QPA_PLATFORMTHEME", "kde");
     QApplication app(argc, argv);
     if (argc < 3) {
-        std::fprintf(stderr, "usage: desktop-look-qt <scale> <button height>\n");
+        std::fprintf(stderr, "usage: desktop-look-qt <scale> <button height> [<toolbar icon size> [under]]\n");
         return 2;
     }
     // Qt has set the user's locale: a decimal comma would cut "1.25" short.
     scale = QByteArray(argv[1]).toDouble();
     int button_height = QByteArray(argv[2]).toInt();
     if (scale <= 0 || button_height <= 0) return 2;
+    int toolbar_icon = argc > 3 ? QByteArray(argv[3]).toInt() : 0;
+    bool under = argc > 4 && QByteArray(argv[4]) == "under";
     QStyle *style = app.style();
     QPalette palette = app.palette();
 
@@ -130,16 +132,18 @@ int main(int argc, char **argv) {
     // with the toolbar's icons and text beside them.
     {
         QStyleOptionToolButton option;
-        option.toolButtonStyle = Qt::ToolButtonTextBesideIcon;
-        int icon = style->pixelMetric(QStyle::PM_ToolBarIconSize);
+        option.toolButtonStyle = under ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonTextBesideIcon;
+        int icon = toolbar_icon > 0 ? toolbar_icon : style->pixelMetric(QStyle::PM_ToolBarIconSize);
         option.iconSize = QSize(icon, icon);
         option.text = "Tool";
         option.subControls = QStyle::SC_ToolButton;
         set_state(option, Normal, palette);
         QFontMetrics metrics(app.font());
-        QSize contents(icon + 4 + metrics.horizontalAdvance(option.text), qMax(icon, metrics.height()));
+        // As QToolButton::sizeHint lays them out.
+        int text = metrics.horizontalAdvance(option.text);
+        QSize contents = under ? QSize(qMax(icon, text), icon + 4 + metrics.height()) : QSize(icon + 4 + text, qMax(icon, metrics.height()));
         QSize tool = style->sizeFromContents(QStyle::CT_ToolButton, &option, contents, nullptr);
-        std::printf("size toolbutton.height %d\nsize toolbutton.icon %d\nsize toolbutton.inset %d\nsize toolbutton.glyph %d\n", tool.height(), icon, (tool.width() - contents.width()) / 2, glyph(icon));
+        std::printf("size toolbutton.height %d\nsize toolbutton.icon %d\nsize toolbutton.inset %d\nsize toolbutton.glyph %d\nsize toolbutton.under %d\n", tool.height(), icon, (tool.width() - contents.width()) / 2, glyph(icon), under);
         QSize size(tool.height() * 4, tool.height());
         option.text = QString();
         option.iconSize = QSize();

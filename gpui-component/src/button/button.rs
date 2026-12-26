@@ -851,7 +851,7 @@ impl RenderOnce for Button {
                 }
             })
             .when_some(tool_size.as_ref(), |this, tool| match self.label.is_none() && children.is_empty() {
-                true => this.size(tool.height),
+                true => this.h(tool.height).w(tool.icon + tool.inset * 2.),
                 false => this.h(tool.height).px(tool.inset),
             })
             .when(qt_tool.is_some(), |this| this.relative().group(crate::toolkit::BUTTON))
@@ -937,12 +937,13 @@ impl RenderOnce for Button {
                 Size::Small => this.gap_1(),
                 _ => this.gap_2(),
             })
+            .when(tool_size.as_ref().is_some_and(|tool| tool.under), |this| this.flex_col().gap(gpui::px(4.)))
             .refine_style(&self.content_style)
             .when_some(icon, |this, icon| {
                 let icon = icon.loading_icon(self.loading_icon).loading(self.loading).with_size(icon_size);
                 match tool_size.as_ref() {
                     // The glyph sits centred in the toolbar's icon slot, as Qt lays it out.
-                    Some(tool) => this.child(div().flex_none().w(tool.icon).flex().justify_center().child(icon)),
+                    Some(tool) => this.child(div().flex_none().size(tool.icon).flex().items_center().justify_center().child(icon)),
                     None => this.child(icon),
                 }
             })

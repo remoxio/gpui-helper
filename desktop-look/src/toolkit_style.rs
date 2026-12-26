@@ -37,7 +37,17 @@ pub fn helper() -> Option<&'static str> {
 
 /// The toolkit's controls at `scale`, buttons `button_height` px high; blocks some 70 ms.
 pub fn draw(scale: f32, button_height: u32) -> io::Result<Drawn> {
-    let drawn = run(&[&scale.to_string(), &button_height.to_string()])?;
+    draw_with_toolbar(scale, button_height, None, false)
+}
+
+/// As `draw`, Qt's tool buttons with `icon` px toolbar icons (the style's when none) and text under them when `under`.
+pub fn draw_with_toolbar(scale: f32, button_height: u32, icon: Option<u32>, under: bool) -> io::Result<Drawn> {
+    let mut args = vec![scale.to_string(), button_height.to_string()];
+    if helper() == Some("desktop-look-qt") {
+        args.push(icon.unwrap_or(0).to_string());
+        args.push(if under { "under" } else { "beside" }.into());
+    }
+    let drawn = run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
     // Qt 6 without the user's style draws Fusion: Plasma 5's styles are Qt 5's.
     if helper() == Some("desktop-look-qt") {
         let chosen = crate::desktop::kde_setting("KDE", "widgetStyle").unwrap_or_else(|| "Breeze".into());
