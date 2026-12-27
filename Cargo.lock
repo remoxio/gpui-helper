@@ -1637,6 +1637,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-icons"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "filedescriptor"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
