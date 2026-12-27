@@ -277,6 +277,7 @@ pub struct Button {
     size: Size,
     content_style: StyleRefinement,
     icon_size: Option<Size>,
+    stacked: Option<Pixels>,
     compact: bool,
     tool_button: bool,
     tooltip: Option<(
@@ -332,6 +333,7 @@ impl Button {
             size: Size::Medium,
             content_style: StyleRefinement::default(),
             icon_size: None,
+            stacked: None,
             tooltip: None,
             tooltip_placement: None,
             tooltip_show_delay: None,
@@ -520,6 +522,13 @@ impl Button {
     /// Set the button to compact mode, then padding will be reduced.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// A ribbon's large button: the icon, `icon` high, over the label, on every style.
+    /// Its height is the caller's (`h`).
+    pub fn stacked(mut self, icon: Pixels) -> Self {
+        self.stacked = Some(icon);
         self
     }
 
@@ -762,7 +771,7 @@ impl RenderOnce for Button {
             _ => None,
         }
         .filter(|_| self.tool_button);
-        let icon_size = self.icon_size.or(tool_size.as_ref().map(|tool| Size::Size(tool.glyph))).unwrap_or_else(|| match self.size {
+        let icon_size = self.icon_size.or(self.stacked.map(Size::Size)).or(tool_size.as_ref().map(|tool| Size::Size(tool.glyph))).unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
         });
@@ -938,6 +947,7 @@ impl RenderOnce for Button {
                 _ => this.gap_2(),
             })
             .when(tool_size.as_ref().is_some_and(|tool| tool.under), |this| this.flex_col().gap(gpui::px(4.)))
+            .when(self.stacked.is_some(), |this| this.flex_col().gap(gpui::px(2.)))
             .refine_style(&self.content_style)
             .when_some(icon, |this, icon| {
                 let icon = icon.loading_icon(self.loading_icon).loading(self.loading).with_size(icon_size);
