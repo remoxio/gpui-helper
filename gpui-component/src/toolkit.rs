@@ -220,11 +220,15 @@ pub(crate) fn slices(scale: f32, [left, middle, right]: [Arc<RenderImage>; 3]) -
     painted(move |Bounds { origin, size }| {
         let middle_width = (size.width - left_width - right_width).max(px(0.));
         let part = |x: Pixels, width: Pixels| Bounds::new(point(origin.x + x, origin.y), gpui::size(width, size.height));
-        let (left_part, middle_part, right_part) =
-            (part(px(0.), left_width), part(left_width, middle_width), part(left_width + middle_width, right_width));
+        // Narrower than both ends (a small icon button): each end cut to its half, its outer edge kept.
+        let (left_shown, right_shown) = (left_width.min(size.width / 2.), right_width.min(size.width / 2.));
+        let left_part = part(px(0.), left_shown);
+        let middle_part = part(left_shown, middle_width);
+        let right_part = part(size.width - right_shown, right_shown);
+        let (left_image, right_image) = (part(px(0.), left_width), part(size.width - right_width, right_width));
         // The strip's middle half stretched: its edges would blend in the atlas' next image.
         let strip = part(left_width - middle_width / 2., middle_width * 2.);
-        vec![(left, left_part, left_part), (middle, middle_part, strip), (right, right_part, right_part)]
+        vec![(left, left_part, left_image), (middle, middle_part, strip), (right, right_part, right_image)]
     })
 }
 
