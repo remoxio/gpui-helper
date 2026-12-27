@@ -11,7 +11,6 @@ it runs on. It is Spark Commander's, shared so other apps can use it too.
 | `desktop-look/` | the desktop's look: light or dark, colours, fonts, the control style (Breeze, Windows 11, libadwaita), title bars, window buttons, the icon theme; no GPUI | MIT OR Apache-2.0 |
 | `desktop-look/helpers/` | small programs through which KDE's Qt style, a GTK 3 theme or libadwaita draw controls and give their colours | MIT OR Apache-2.0 |
 | `gpui-look/` | the look applied to GPUI Kit: its theme, `NativeControls`, `ToolkitControls`, `MacControls`; dialogs as each desktop has them (`dialogs`: modal windows of their own on Linux and macOS, Windows 11's ContentDialog in the window, GNOME's alerts, buttons in the desktop's order); dialog and title-bar frames (`frame`) | MIT OR Apache-2.0 |
-| `file-icons/` | file icons by name from the bundled Material Icon Theme (`material-icon-theme/`, MIT), served as GPUI assets: `asset(name, is_dir, dark)` for `img`, `load(path)` in the app's `AssetSource`; on dark themes their colours lightened to show | MIT OR Apache-2.0 |
 
 The tag `upstream-0.12.0` holds the three crates exactly as published on
 crates.io (`upstream-0.7.3` the ones before), so
