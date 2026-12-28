@@ -4,6 +4,7 @@
 
 // SparkCommander patch: files on the clipboard.
 mod clipboard_files;
+mod clipboard_html;
 mod dispatcher;
 mod display_connection;
 mod headless;

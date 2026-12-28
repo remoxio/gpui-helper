@@ -54,6 +54,7 @@ use gpui::{ClipboardItem, Image, ImageFormat, hash};
 
 // SparkCommander patch: files on the clipboard.
 use crate::linux::clipboard_files::{GNOME_FILES, KDE_CUT, URI_LIST, file_bytes, files_item};
+use crate::linux::clipboard_html::{html_of, with_html};
 use strum::IntoEnumIterator;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -83,7 +84,8 @@ x11rb::atom_manager! {
         TEXT,
         TEXT_MIME_UNKNOWN: b"text/plain",
 
-        // HTML: b"text/html",
+        // Sirona Mail patch: formatted text.
+        HTML: b"text/html",
         // SparkCommander patch: files, as file managers put them.
         URI_LIST: b"text/uri-list",
         GNOME_FILES: b"x-special/gnome-copied-files",
@@ -1015,6 +1017,12 @@ impl Clipboard {
             bytes: item.text().unwrap_or_default().into_bytes(),
             format: atoms.UTF8_STRING,
         }];
+        if let Some(html) = html_of(item) {
+            data.push(ClipboardData {
+                bytes: html.as_bytes().to_owned(),
+                format: atoms.HTML,
+            });
+        }
         for (format, mime_type) in [
             (atoms.URI_LIST, URI_LIST),
             (atoms.GNOME_FILES, GNOME_FILES),
@@ -1113,7 +1121,12 @@ impl Clipboard {
         } else {
             String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
         };
-        Ok(ClipboardItem::new_string(text))
+        let html = self.inner.read(&[self.inner.atoms.HTML], selection).ok();
+        Ok(with_html(
+            text,
+            html.filter(|html| html.format == self.inner.atoms.HTML)
+                .map(|html| html.bytes),
+        ))
     }
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {

@@ -14,6 +14,7 @@ use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
 use crate::linux::clipboard_files::{GNOME_FILES, KDE_CUT, URI_LIST, file_bytes, files_item};
+use crate::linux::clipboard_html::{HTML, html_of, with_html};
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 
@@ -132,7 +133,11 @@ impl<T: ReceiveData> DataOffer<T> {
         // copying from eg: firefox inserts a lot of blank
         // lines, and that is super annoying.
         let result = text_content.replace("\r\n", "\n");
-        Some(ClipboardItem::new_string(result))
+        let html = self
+            .has_mime_type(HTML)
+            .then(|| self.read_bytes(connection, HTML))
+            .flatten();
+        Some(with_html(result, html))
     }
 
     fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {
@@ -194,8 +199,20 @@ impl Clipboard {
 
     pub fn send(&self, mime_type: String, fd: OwnedFd) {
         // SparkCommander patch: files as file managers read them.
-        if let Some(bytes) = self.contents.as_ref().and_then(|c| file_bytes(c, &mime_type)) {
+        if let Some(bytes) = self
+            .contents
+            .as_ref()
+            .and_then(|c| file_bytes(c, &mime_type))
+        {
             return self.send_bytes(fd, bytes);
+        }
+        if let Some(html) = self
+            .contents
+            .as_ref()
+            .and_then(html_of)
+            .filter(|_| mime_type == HTML)
+        {
+            return self.send_bytes(fd, html.as_bytes().to_owned());
         }
         if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());

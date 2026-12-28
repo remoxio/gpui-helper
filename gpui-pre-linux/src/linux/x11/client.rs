@@ -1850,13 +1850,15 @@ impl X11Client {
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
         let mut state = self.0.borrow_mut();
         // SparkCommander patch: files are offered as file managers read them too.
-        let written = match crate::linux::clipboard_files::files_of(&item) {
-            Some(_) => state.clipboard.set_files(
+        let rich = crate::linux::clipboard_files::files_of(&item).is_some()
+            || crate::linux::clipboard_html::html_of(&item).is_some();
+        let written = match rich {
+            true => state.clipboard.set_files(
                 &item,
                 clipboard::ClipboardKind::Clipboard,
                 clipboard::WaitConfig::None,
             ),
-            None => state.clipboard.set_text(
+            false => state.clipboard.set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
                 clipboard::ClipboardKind::Clipboard,
                 clipboard::WaitConfig::None,
@@ -1888,7 +1890,10 @@ impl X11Client {
             return state.clipboard_item.clone();
         }
         // SparkCommander patch: another program's files before their text.
-        if let Some(files) = state.clipboard.get_files(clipboard::ClipboardKind::Clipboard) {
+        if let Some(files) = state
+            .clipboard
+            .get_files(clipboard::ClipboardKind::Clipboard)
+        {
             return Some(files);
         }
         state

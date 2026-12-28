@@ -1501,6 +1501,7 @@ impl WaylandConnection {
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
             // SparkCommander patch: files are offered as file managers read them too.
             let files = crate::linux::clipboard_files::files_of(&item).is_some();
+            let html = crate::linux::clipboard_html::html_of(&item).is_some();
             state.clipboard.set(item);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
@@ -1517,6 +1518,9 @@ impl WaylandConnection {
                 for mime_type in crate::linux::clipboard_files::FILE_MIME_TYPES {
                     data_source.offer(mime_type.to_string());
                 }
+            }
+            if html {
+                data_source.offer(crate::linux::clipboard_html::HTML.to_string());
             }
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial.as_raw());
