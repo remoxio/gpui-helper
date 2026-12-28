@@ -916,12 +916,11 @@ impl RenderOnce for Button {
 
         // The explicit name wins: it exists precisely for the cases where the
         // visible content is not what a listener needs to hear.
-        let accessibility_label = self
-            .accessibility_label
-            .clone()
-            .or_else(|| self.label.clone());
-        // Like an HTML `title`, the tooltip describes the button.
-        let description = self.tooltip.as_ref().map(|(tooltip, _)| tooltip.clone());
+        let (accessibility_label, description) = spoken(
+            self.accessibility_label.clone(),
+            self.label.clone(),
+            self.tooltip.as_ref().map(|(tooltip, _)| tooltip.clone()),
+        );
         // A loading button with no icon shows the spinner where an icon would sit.
         let icon = self.icon.or_else(|| {
             self.loading.then(|| {
@@ -1624,6 +1623,20 @@ impl ButtonVariant {
     }
 }
 
+/// The name a screen reader says and the description after it. Like an HTML
+/// `title`, the tooltip describes the button, and names one that shows only an
+/// icon (Sirona Mail patch).
+fn spoken(
+    explicit: Option<SharedString>,
+    label: Option<SharedString>,
+    tooltip: Option<SharedString>,
+) -> (Option<SharedString>, Option<SharedString>) {
+    match explicit.or(label) {
+        Some(name) => (Some(name), tooltip),
+        None => (tooltip, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1632,6 +1645,14 @@ mod tests {
 
     /// A button's announced name is its label, unless it was given one — which
     /// is the case an icon-only button and a row-shaped button both need.
+    #[test]
+    fn an_icon_only_button_is_named_by_its_tooltip() {
+        let tip = Some(SharedString::from("Delete"));
+        assert_eq!(spoken(None, None, tip.clone()), (tip.clone(), None));
+        let label = Some(SharedString::from("Save"));
+        assert_eq!(spoken(None, label.clone(), tip.clone()), (label, tip));
+    }
+
     #[test]
     fn an_explicit_accessibility_label_replaces_the_visible_one() {
         let plain = Button::new("save").label("Save");
