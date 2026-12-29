@@ -912,6 +912,7 @@ impl RenderOnce for Button {
                     .text_color(hover_style.fg)
             })
             .line_height(relative(1.25))
+            .when(self.stacked.is_some(), |this| this.items_start())
             .refine_style(&instance_style);
 
         // The explicit name wins: it exists precisely for the cases where the
@@ -946,7 +947,8 @@ impl RenderOnce for Button {
                 _ => this.gap_2(),
             })
             .when(tool_size.as_ref().is_some_and(|tool| tool.under), |this| this.flex_col().gap(gpui::px(4.)))
-            .when(self.stacked.is_some(), |this| this.flex_col().gap(gpui::px(2.)))
+            // Top-aligned, so a group's icons and labels line up whether a caret follows or not.
+            .when(self.stacked.is_some(), |this| this.flex_col().justify_start().pt(gpui::px(4.)).gap(gpui::px(2.)))
             .refine_style(&self.content_style)
             .when_some(icon, |this, icon| {
                 let icon = icon.loading_icon(self.loading_icon).loading(self.loading).with_size(icon_size);
@@ -969,8 +971,12 @@ impl RenderOnce for Button {
             })
             .children(children)
             .when(self.dropdown_caret, |this| {
-                this.when(has_content, |this| this.justify_between())
-                    .child(Caret::new(self.size).text_color(normal_style.fg.opacity(0.75)))
+                let caret = Caret::new(self.size).text_color(normal_style.fg.opacity(0.75));
+                match self.stacked {
+                    // A ribbon's caret has its own row under the label.
+                    Some(_) => this.child(div().flex_none().h(gpui::px(12.)).flex().items_center().child(caret)),
+                    None => this.when(has_content, |this| this.justify_between()).child(caret),
+                }
             });
         root.role(self.role.resolve(|| {
             if self.variant.is_link() {
