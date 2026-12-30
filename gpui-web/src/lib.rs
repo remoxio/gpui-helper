@@ -1,0 +1,501 @@
+//! Chromium as a GPUI view, for HTML that has to look and edit as in a browser.
+//!
+//! The page is opened from a string and cut off from the network: pictures come from the app. Links are reported to the app, never followed. It should forbid scripts itself (a
+//! `Content-Security-Policy` of `script-src 'none'`); the app's own, run with [`WebView::run`], still work
+//! and answer through `gpuiWeb(text)`, which arrives as [`WebViewEvent::Message`].
+mod browser;
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels, Point,
+    RenderImage, ScrollEvent, Task, UTF16Selection, Window, canvas, div, img, px,
+};
+
+const CONTEXT: &str = "WebView";
+const PIXELS_PER_LINE: f32 = 40.;
+// The clipboard's HTML as gpui-pre-linux (patched) shares it with other programs.
+const HTML_MARK: &str = "text/html\n";
+
+/// First thing in `main`: Chromium starts this program again for its helper processes, which end in here.
+pub fn run_subprocess() {
+    browser::run_subprocess()
+}
+
+/// Once at the start, after `gpui_kit::init`. Chromium itself starts with the first view.
+pub fn init(cx: &mut App) {
+    // GPUI Kit's own keys go to the page while it has the focus.
+    let keys = [
+        "tab",
+        "shift-tab",
+        "ctrl-c",
+        "ctrl-x",
+        "ctrl-v",
+        "ctrl-a",
+        "ctrl-z",
+    ];
+    cx.bind_keys(keys.map(|key| KeyBinding::new(key, NoAction {}, Some(CONTEXT))));
+    cx.on_app_quit(|_| {
+        browser::shutdown();
+        async {}
+    })
+    .detach();
+}
+
+pub use browser::Pictures;
+
+pub enum WebViewEvent {
+    /// The page is there and takes scripts.
+    Loaded,
+    /// What the page passed to `gpuiWeb(text)`.
+    Message(String),
+    /// A link was clicked.
+    Link(String),
+    /// Chromium's process for the page ended; open a new view.
+    Crashed,
+}
+
+pub struct WebView {
+    browser: cef::Browser,
+    surface: browser::SharedSurface,
+    focus: FocusHandle,
+    focused: bool,
+    origin: Rc<Cell<Point<Pixels>>>,
+    image: Option<Arc<RenderImage>>,
+    cursor: CursorStyle,
+    // Touchpad scroll too small to send yet: CEF takes whole pixels.
+    scrolled: (f32, f32),
+    // Text the input method is still composing.
+    marked: Option<String>,
+    told_loaded: bool,
+    _poll: Task<()>,
+}
+
+impl EventEmitter<WebViewEvent> for WebView {}
+
+impl Focusable for WebView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl WebView {
+    /// `data` is a folder for Chromium's own files, one per app. None when Chromium cannot start.
+    pub fn open(
+        html: &str,
+        data: &Path,
+        pictures: Pictures,
+        cx: &mut App,
+    ) -> Option<gpui_kit::Entity<Self>> {
+        if !browser::start(data) {
+            return None;
+        }
+        let surface = browser::SharedSurface::default();
+        // shortcut: Chromium takes about 2 MB in an address; put large content in with `run` once loaded.
+        let url = format!(
+            "data:text/html;charset=utf-8;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(html)
+        );
+        let browser = browser::open(&url, surface.clone(), pictures)?;
+        Some(cx.new(|cx| Self {
+            browser,
+            surface,
+            focus: cx.focus_handle(),
+            focused: false,
+            origin: Rc::default(),
+            image: None,
+            cursor: CursorStyle::Arrow,
+            scrolled: (0., 0.),
+            marked: None,
+            told_loaded: false,
+            // shortcut: every view pumps CEF 125 times a second; use on_schedule_message_pump_work if that shows.
+            _poll: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(8))
+                        .await;
+                    // Outside any update: CEF's callbacks only touch the surface.
+                    browser::pump();
+                    if this
+                        .update(cx, |view: &mut Self, cx| view.sync(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
+        }))
+    }
+
+    /// Runs a script of the app's in the page.
+    pub fn run(&self, script: &str) {
+        browser::run_script(&self.browser, script)
+    }
+
+    /// Puts HTML in place of the selection, as typed: one step to undo.
+    pub fn insert_html(&self, html: &str) {
+        self.run(&format!(
+            "document.execCommand('insertHTML', false, {})",
+            quoted(html)
+        ))
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let mut surface = self.surface.borrow_mut();
+        let (frame, cursor) = (surface.frame.take(), surface.cursor);
+        let (loaded, crashed) = (surface.loaded, std::mem::take(&mut surface.crashed));
+        let (messages, links) = (
+            std::mem::take(&mut surface.messages),
+            std::mem::take(&mut surface.links),
+        );
+        drop(surface);
+        if loaded && !std::mem::replace(&mut self.told_loaded, true) {
+            cx.emit(WebViewEvent::Loaded);
+        }
+        if crashed {
+            cx.emit(WebViewEvent::Crashed);
+        }
+        for message in messages {
+            match message.strip_prefix(COPIED) {
+                Some(copied) => copy(copied, cx),
+                None => cx.emit(WebViewEvent::Message(message)),
+            }
+        }
+        links
+            .into_iter()
+            .for_each(|link| cx.emit(WebViewEvent::Link(link)));
+        if std::mem::replace(&mut self.cursor, cursor) != cursor {
+            cx.notify();
+        }
+        // RenderImage holds BGRA, as CEF paints.
+        let buffer =
+            frame.and_then(|(width, height, bgra)| image::RgbaImage::from_raw(width, height, bgra));
+        if let Some(buffer) = buffer {
+            let frame = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+            if let Some(old) = self.image.replace(frame) {
+                cx.drop_image(old, None);
+            }
+            cx.notify();
+        }
+    }
+
+    fn local(&self, position: Point<Pixels>) -> Point<Pixels> {
+        position - self.origin.get()
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let (key, held) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let command = if cfg!(target_os = "macos") {
+            held.platform
+        } else {
+            held.control
+        };
+        if command && !held.alt {
+            // The clipboard is the app's: off-screen Chromium does not reach Wayland's.
+            match key {
+                "c" | "x" => return self.run(&format!("{COPY}({})", key == "x")),
+                "v" => return self.paste_clipboard(held.shift, cx),
+                _ => {}
+            }
+        }
+        browser::key(&self.browser, &event.keystroke, false);
+        // These arrive as keys; as text from the input method they would come twice.
+        if matches!(key, "enter" | "tab" | "backspace") {
+            cx.stop_propagation();
+        }
+    }
+
+    fn paste_clipboard(&self, plain: bool, cx: &App) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let html = item
+            .metadata()
+            .and_then(|metadata| metadata.strip_prefix(HTML_MARK))
+            .filter(|_| !plain);
+        match (html, item.text()) {
+            // The page's own paste handler, if it has one, cleans it.
+            (Some(html), text) => self.run(&format!(
+                "{PASTE}({}, {})",
+                quoted(html),
+                quoted(&text.unwrap_or_default())
+            )),
+            (None, Some(text)) => self.run(&format!(
+                "document.execCommand('insertText', false, {})",
+                quoted(&text)
+            )),
+            (None, None) => {}
+        }
+    }
+}
+
+const COPIED: &str = "\u{1}copied\u{1}";
+// The selection as HTML and text to the app, cut out of the page when asked.
+const COPY: &str = "((cut) => { const s = getSelection(); if (!s.rangeCount || s.isCollapsed) return; \
+    const r = s.getRangeAt(0), d = document.createElement('div'); let c = r.cloneContents(); \
+    for (let n = r.commonAncestorContainer; n; n = n.parentElement) { if (n.nodeType !== 1) continue; \
+    if (n.isContentEditable !== n.parentElement?.isContentEditable || !getComputedStyle(n).display.startsWith('inline')) \
+    break; const w = n.cloneNode(false); w.append(c); c = w; } d.append(c); \
+    gpuiWeb('\\u0001copied\\u0001' + JSON.stringify([s.toString(), d.innerHTML])); \
+    if (cut) document.execCommand('delete'); })";
+const PASTE: &str = "((html, text) => { const data = new DataTransfer(); data.setData('text/html', html); \
+    data.setData('text/plain', text); const at = document.activeElement || document.body; \
+    if (at.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))) \
+    document.execCommand('insertHTML', false, html); })";
+
+fn copy(copied: &str, cx: &mut App) {
+    if let Ok((text, html)) = serde_json::from_str::<(String, String)>(copied) {
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+            text,
+            format!("{HTML_MARK}{html}"),
+        ));
+    }
+}
+
+/// A text as a JavaScript string literal.
+pub fn quoted(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
+}
+
+impl Drop for WebView {
+    fn drop(&mut self) {
+        browser::close(&self.browser);
+        // Closing takes a few turns of CEF's loop, which this view no longer runs.
+        (0..10).for_each(|_| browser::pump());
+    }
+}
+
+// Text comes from the platform's input method: accents, dead keys, emoji and Asian scripts alike.
+impl EntityInputHandler for WebView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        // The page keeps the real one; an input method only needs to know there is a caret.
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked
+            .as_ref()
+            .map(|text| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            browser::finish_composing(&self.browser);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        // As keys, a run of typing is one step to undo; a composed text has to end its composition.
+        match self.marked.take() {
+            None if text.chars().all(|c| c.len_utf16() == 1) => {
+                browser::characters(&self.browser, text)
+            }
+            _ => browser::commit(&self.browser, text),
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        let end = text.encode_utf16().count();
+        browser::compose(&self.browser, text, selected.unwrap_or(end..end));
+        self.marked = (!text.is_empty()).then(|| text.to_string());
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let at = self.surface.borrow().composing?;
+        Some(Bounds::new(element.origin + at.origin, at.size))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for WebView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The page's caret shows only while it is told it has the focus.
+        let focused = self.focus.is_focused(window);
+        if std::mem::replace(&mut self.focused, focused) != focused {
+            browser::focus(&self.browser, focused);
+        }
+        let (surface, page, origin) = (
+            self.surface.clone(),
+            self.browser.clone(),
+            self.origin.clone(),
+        );
+        let (view, focus) = (cx.entity(), self.focus.clone());
+        // Gives the page the size the layout gave the view.
+        let measure = canvas(
+            move |bounds: Bounds<Pixels>, window, _| {
+                origin.set(bounds.origin);
+                let size = (
+                    f32::from(bounds.size.width) as i32,
+                    f32::from(bounds.size.height) as i32,
+                );
+                let size = (size.0, size.1, window.scale_factor());
+                let mut surface = surface.borrow_mut();
+                if (surface.width, surface.height, surface.scale) != size {
+                    (surface.width, surface.height, surface.scale) = size;
+                    drop(surface);
+                    browser::resized(&page);
+                }
+                bounds
+            },
+            move |_, bounds, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx)
+            },
+        )
+        .absolute()
+        .size_full();
+        let mut root = div()
+            .id("webview")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(gpui_kit::white())
+            .cursor(self.cursor)
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .child(measure)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key_down(event, cx)))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                browser::key(&this.browser, &event.keystroke, true)
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                let at = this.local(event.position);
+                browser::mouse_move(
+                    &this.browser,
+                    at,
+                    &event.modifiers,
+                    event.pressed_button,
+                    false,
+                );
+            }))
+            .on_mouse_exit(cx.listener(|this, event: &MouseExitEvent, _, _| {
+                let at = this.local(event.position);
+                browser::mouse_move(
+                    &this.browser,
+                    at,
+                    &event.modifiers,
+                    event.pressed_button,
+                    true,
+                );
+            }))
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                let at = this.local(event.position);
+                browser::mouse_button(
+                    &this.browser,
+                    event.button,
+                    at,
+                    &event.modifiers,
+                    false,
+                    event.click_count,
+                );
+            }))
+            // A selection dragged out of the view still ends in the page.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, _| this.released(event)),
+            )
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| this.scroll(event)))
+            .children(
+                self.image
+                    .clone()
+                    .map(|image| img(image).absolute().size_full()),
+            );
+        root.interactivity()
+            .on_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| this.released(event)));
+        root
+    }
+}
+
+impl WebView {
+    fn released(&self, event: &MouseUpEvent) {
+        let at = self.local(event.position);
+        browser::mouse_button(
+            &self.browser,
+            event.button,
+            at,
+            &event.modifiers,
+            true,
+            event.click_count,
+        );
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent) {
+        let delta = event.delta.pixel_delta(px(PIXELS_PER_LINE));
+        let (x, y) = (
+            self.scrolled.0 + f32::from(delta.x),
+            self.scrolled.1 + f32::from(delta.y),
+        );
+        self.scrolled = (x.fract(), y.fract());
+        if x.trunc() != 0. || y.trunc() != 0. {
+            browser::scroll(
+                &self.browser,
+                self.local(event.position),
+                &event.modifiers,
+                x as i32,
+                y as i32,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quotes_text_for_a_script() {
+        assert_eq!(super::quoted("a\"b\\c\n"), r#""a\"b\\c\n""#);
+    }
+}
