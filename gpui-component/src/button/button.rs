@@ -953,7 +953,7 @@ impl RenderOnce for Button {
             })
             .when(tool_size.as_ref().is_some_and(|tool| tool.under), |this| this.flex_col().gap(gpui::px(4.)))
             // Top-aligned, so a group's icons and labels line up whether a caret follows or not.
-            .when(self.stacked.is_some(), |this| this.flex_col().justify_start().pt(gpui::px(4.)).gap(gpui::px(2.)))
+            .when(self.stacked.is_some(), |this| this.flex_col().justify_start().pt(gpui::px(3.)).gap(gpui::px(3.)))
             .refine_style(&self.content_style)
             .when_some(icon, |this, icon| {
                 let icon = icon.loading_icon(self.loading_icon).loading(self.loading).with_size(icon_size);
@@ -979,7 +979,7 @@ impl RenderOnce for Button {
                 let caret = |size| Caret::new(size).text_color(normal_style.fg.opacity(0.75));
                 match self.stacked {
                     // A ribbon's caret has its own row under the label, a glyph no taller than it.
-                    Some(_) => this.child(div().flex_none().mt(gpui::px(2.)).h(gpui::px(12.)).flex().items_center().child(caret(Size::XSmall))),
+                    Some(_) => this.child(div().flex_none().mt(gpui::px(1.)).h(gpui::px(11.)).flex().items_center().child(caret(Size::XSmall))),
                     None => this.when(has_content, |this| this.justify_between()).child(caret(self.size)),
                 }
             });
