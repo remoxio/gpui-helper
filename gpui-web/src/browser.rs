@@ -9,6 +9,9 @@ use cef::{args::Args, *};
 use gpui_kit::{Bounds, Pixels, point, px, size};
 
 const MESSAGE: &str = "gpuiWeb";
+// cef names this type on the other systems only.
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
 
 // What the callbacks leave for the view.
 #[derive(Default)]
@@ -46,6 +49,11 @@ fn args() -> Args {
 
 // CEF starts this program again for its renderer, GPU and network processes: those end in here.
 pub fn run_subprocess() {
+    #[cfg(target_os = "macos")]
+    if !crate::mac::load() {
+        // Not in an app bundle: `start` says no, and the app goes on without Chromium.
+        return STARTED.set(Some(false));
+    }
     let args = args();
     if args
         .as_cmd_line()
@@ -67,6 +75,8 @@ thread_local! {
 // Once per run; false when Chromium cannot start.
 pub fn start(data: &Path) -> bool {
     STARTED.get().unwrap_or_else(|| {
+        #[cfg(target_os = "macos")]
+        crate::mac::join_application();
         let args = args();
         let settings = Settings {
             windowless_rendering_enabled: 1,
@@ -208,12 +218,16 @@ pub fn scroll(
 
 // The key itself; the text it types comes separately, from the input method.
 pub fn key(browser: &Browser, keystroke: &gpui_kit::Keystroke, up: bool) {
-    let character = match keystroke.key.as_str() {
-        "enter" => 0x0D,
-        "tab" => 0x09,
-        "backspace" => 0x08,
-        _ => 0,
+    #[cfg(not(target_os = "macos"))]
+    let (native_key_code, character) = match keystroke.key.as_str() {
+        "enter" => (0, 0x0D),
+        "tab" => (0, 0x09),
+        "backspace" => (0, 0x08),
+        _ => (0, 0),
     };
+    // Chromium reads the Mac's own code and character of a key, not the Windows one.
+    #[cfg(target_os = "macos")]
+    let (native_key_code, character) = crate::mac::key_code(&keystroke.key);
     let mut event = KeyEvent {
         type_: if up {
             KeyEventType::KEYUP
@@ -222,6 +236,7 @@ pub fn key(browser: &Browser, keystroke: &gpui_kit::Keystroke, up: bool) {
         },
         modifiers: event_flags(&keystroke.modifiers),
         windows_key_code: windows_key_code(&keystroke.key),
+        native_key_code,
         character,
         unmodified_character: character,
         ..Default::default()
@@ -230,7 +245,7 @@ pub fn key(browser: &Browser, keystroke: &gpui_kit::Keystroke, up: bool) {
         host.send_key_event(Some(&event));
         let command =
             keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform;
-        if !up && character != 0 && !command {
+        if !up && matches!(keystroke.key.as_str(), "enter" | "tab" | "backspace") && !command {
             event.type_ = KeyEventType::CHAR;
             host.send_key_event(Some(&event));
         }
@@ -527,7 +542,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: sys::cef_cursor_handle_t,
+            _cursor: CursorHandle,
             kind: CursorType,
             _custom: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {

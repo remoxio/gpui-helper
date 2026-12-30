@@ -10,4 +10,6 @@ Chromium (CEF, off-screen) as a GPUI Kit view, for HTML that has to look and edi
 Try it: `cargo run -p gpui-web --example mail [mail.html]`; with `--check` it needs no window, tests itself and exits with 0 when right (on Linux without a display add `--ozone-platform=headless`).
 
 Building needs CMake and Ninja and downloads CEF once; set `CEF_PATH` to a folder to keep it there. On Linux the app's `build.rs` adds the rpath as this crate's does, with `cef-dll-sys` as a direct dependency.
-The program's folder needs CEF's files beside it (about 300 MB without debug symbols). macOS is not wired up yet: it wants an app bundle with helper apps.
+The program's folder needs CEF's files beside it (about 300 MB without debug symbols).
+
+On macOS Chromium runs only from an app bundle, with its framework and five helper apps in `Contents/Frameworks`; without them `WebView::open` gives `None`. `gpui-web/mac-app.sh` builds such a bundle for the example and runs it; an app does the same with a small helper program as `examples/helper.rs`.

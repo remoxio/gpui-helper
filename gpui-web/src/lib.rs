@@ -4,6 +4,8 @@
 //! `Content-Security-Policy` of `script-src 'none'`); the app's own, run with [`WebView::run`], still work
 //! and answer through `gpuiWeb(text)`, which arrives as [`WebViewEvent::Message`].
 mod browser;
+#[cfg(target_os = "macos")]
+mod mac;
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -34,6 +36,7 @@ pub fn run_subprocess() {
 /// Once at the start, after `gpui_kit::init`. Chromium itself starts with the first view.
 pub fn init(cx: &mut App) {
     // GPUI Kit's own keys go to the page while it has the focus.
+    #[cfg(not(target_os = "macos"))]
     let keys = [
         "tab",
         "shift-tab",
@@ -42,6 +45,18 @@ pub fn init(cx: &mut App) {
         "ctrl-v",
         "ctrl-a",
         "ctrl-z",
+        "ctrl-shift-z",
+    ];
+    #[cfg(target_os = "macos")]
+    let keys = [
+        "tab",
+        "shift-tab",
+        "cmd-c",
+        "cmd-x",
+        "cmd-v",
+        "cmd-a",
+        "cmd-z",
+        "cmd-shift-z",
     ];
     cx.bind_keys(keys.map(|key| KeyBinding::new(key, NoAction {}, Some(CONTEXT))));
     cx.on_app_quit(|_| {
@@ -204,6 +219,20 @@ impl WebView {
             match key {
                 "c" | "x" => return self.run(&format!("{COPY}({})", key == "x")),
                 "v" => return self.paste_clipboard(held.shift, cx),
+                // On a Mac these come from the menu bar, which off-screen Chromium has none of.
+                "z" if held.shift && cfg!(target_os = "macos") => {
+                    return self.run("document.execCommand('redo')");
+                }
+                "a" | "b" | "i" | "u" | "z" if cfg!(target_os = "macos") => {
+                    let command = match key {
+                        "a" => "selectAll",
+                        "b" => "bold",
+                        "i" => "italic",
+                        "u" => "underline",
+                        _ => "undo",
+                    };
+                    return self.run(&format!("document.execCommand('{command}')"));
+                }
                 _ => {}
             }
         }
