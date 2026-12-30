@@ -364,11 +364,8 @@ fn write_inline_object_html(
             height_pt,
             ..
         } => {
-            let attribute = match asset_id.source() {
-                ImageAssetSource::Linked(_) => "<img data-asset-id=\"",
-                ImageAssetSource::Bundled(_) => "<img src=\"",
-            };
-            output.push_str(attribute);
+            // Mail readers load a picture from its src only.
+            output.push_str("<img src=\"");
             push_escaped_html(asset_id.as_str(), output);
             output.push_str("\" alt=\"");
             push_escaped_html(alt, output);
@@ -920,6 +917,16 @@ impl HtmlFragmentParser {
             return;
         }
 
+        // Text colour, font and size set on a block reach its text, as browsers inherit them.
+        if INHERITING_BLOCKS.contains(&name) && !self_closing {
+            let mut inherited = InlineStyle::default();
+            apply_css_inline_style(attr_value(attrs, "style").unwrap_or(""), &mut inherited);
+            inherited.background = None;
+            inherited.underline = None;
+            inherited.strikethrough = None;
+            self.style_stack.push((name.to_owned(), inherited));
+        }
+
         // Custom block round-trip (`<div data-gpui-rich-custom-block="...">`).
         if let Some(custom_block_kind) = attr_value(attrs, "data-gpui-rich-custom-block") {
             self.flush_current_block();
@@ -1204,6 +1211,14 @@ impl HtmlFragmentParser {
     }
 
     fn handle_end_tag(&mut self, name: &str) {
+        if INHERITING_BLOCKS.contains(&name)
+            && let Some(position) = self
+                .style_stack
+                .iter()
+                .rposition(|(tag_name, _)| tag_name == name)
+        {
+            self.style_stack.remove(position);
+        }
         if self.skip_depth > 0 {
             self.skip_depth -= 1;
             return;
@@ -1378,6 +1393,32 @@ fn finish_table_state(mut state: TableBuildState) -> ClipboardTable {
     }
 }
 
+/// Blocks whose text takes the colour, font and size their `style` sets.
+const INHERITING_BLOCKS: &[&str] = &[
+    "body",
+    "div",
+    "p",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "ul",
+    "ol",
+    "blockquote",
+    "table",
+    "tbody",
+    "thead",
+    "tfoot",
+    "tr",
+    "td",
+    "th",
+    "center",
+    "pre",
+];
+
 fn inline_style_for_tag(name: &str, attrs: &[(String, String)], css_style: &str) -> InlineStyle {
     let mut style = InlineStyle::default();
     match name {
@@ -1388,6 +1429,10 @@ fn inline_style_for_tag(name: &str, attrs: &[(String, String)], css_style: &str)
         "code" => style.inline_code = Some(true),
         "sup" => style.baseline_shift = Some(BaselineShift::Superscript),
         "sub" => style.baseline_shift = Some(BaselineShift::Subscript),
+        "font" => {
+            style.color = attr_value(attrs, "color")
+                .and_then(|color| parse_css_color(&color.to_ascii_lowercase()))
+        }
         "a" => {
             if let Some(href) = attr_value(attrs, "href")
                 && is_safe_href(href)

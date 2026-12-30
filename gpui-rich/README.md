@@ -8,3 +8,5 @@ Changes from the published crate:
 
 - GPUI Kit 0.12 with its default features (the engine) instead of 0.10 without them.
 - The explicit `IntoElement` impls are gone: GPUI Kit 0.12 implements it for every element.
+- HTML import: colour, font and size set on a block (`<p style>`, `<td style>`, …) and `<font color>` reach its text.
+- HTML export: pictures go out with `src`, which mail readers load, not `data-asset-id`.
