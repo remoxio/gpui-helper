@@ -88,6 +88,8 @@ const CARET_BLINK_PAUSE_DELAY: Duration = Duration::from_millis(500);
 const CARET_SCROLL_MARGIN_PX: f32 = 28.0;
 const MAX_LIST_INDENT_LEVEL: u8 = 6;
 const CLIPBOARD_HTML_METADATA_KEY: &str = "gpui_rich_html";
+// Before HTML that came from other programs through the Linux clipboard.
+const CLIPBOARD_HTML_MARK: &str = "text/html\n";
 const CLIPBOARD_FRAGMENT_METADATA_KEY: &str = "gpui_rich_fragment_v1";
 
 /// Theme resolution policy used when a view is initialized or configured.

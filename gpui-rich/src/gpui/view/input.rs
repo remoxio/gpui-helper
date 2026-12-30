@@ -1247,6 +1247,9 @@ fn selection_from_drag_positions(
 
 pub(super) fn extract_clipboard_html(item: &ClipboardItem) -> Option<String> {
     let raw_metadata = item.metadata()?;
+    if let Some(html) = raw_metadata.strip_prefix(CLIPBOARD_HTML_MARK) {
+        return Some(html.to_owned());
+    }
     let parsed: serde_json::Value = serde_json::from_str(raw_metadata).ok()?;
     parsed
         .get(CLIPBOARD_HTML_METADATA_KEY)

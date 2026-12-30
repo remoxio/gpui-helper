@@ -10,3 +10,4 @@ Changes from the published crate:
 - The explicit `IntoElement` impls are gone: GPUI Kit 0.12 implements it for every element.
 - HTML import: colour, font and size set on a block (`<p style>`, `<td style>`, …) and `<font color>` reach its text.
 - HTML export: pictures go out with `src`, which mail readers load, not `data-asset-id`.
+- Paste: HTML other programs put on the Linux clipboard (after `text/html\n` in the metadata) pastes formatted.
