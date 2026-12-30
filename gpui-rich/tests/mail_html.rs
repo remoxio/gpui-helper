@@ -30,3 +30,18 @@ fn pictures_go_out_with_their_source() {
         "{html}"
     );
 }
+
+#[test]
+fn layout_tables_stay_borderless_and_entities_decode() {
+    let html = round_trip(
+        r#"<table><tr><td>a &middot; b&mdash;c</td></tr></table><table border="1"><tr><td>d</td></tr></table>"#,
+    );
+    assert!(
+        html.contains("<table><tbody>") && html.contains("a · b—c"),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<table border="1" style="border-collapse:collapse">"#),
+        "{html}"
+    );
+}

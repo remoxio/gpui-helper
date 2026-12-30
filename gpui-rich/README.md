@@ -11,3 +11,4 @@ Changes from the published crate:
 - HTML import: colour, font and size set on a block (`<p style>`, `<td style>`, …) and `<font color>` reach its text.
 - HTML export: pictures go out with `src`, which mail readers load, not `data-asset-id`.
 - Paste: HTML other programs put on the Linux clipboard (after `text/html\n` in the metadata) pastes formatted.
+- HTML import: a table without a `border` (layout tables in mail) draws its lines clear; common named entities (`&middot;`, `&mdash;`, …) decode.

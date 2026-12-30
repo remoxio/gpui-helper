@@ -153,6 +153,9 @@ pub struct ClipboardTable {
     pub rows: Vec<ClipboardTableRow>,
     #[serde(default)]
     pub column_kinds: BTreeMap<usize, PlaceholderKind>,
+    /// Laid out without grid lines, as HTML tables without a border are.
+    #[serde(default)]
+    pub borderless: bool,
 }
 
 /// Portable table row inside a [`ClipboardTable`].
@@ -503,6 +506,7 @@ impl Document {
                 }
                 Some(ClipboardFragment {
                     blocks: vec![ClipboardBlock::Table(ClipboardTable {
+                        borderless: table.border_style.is_invisible(),
                         rows,
                         column_kinds: table
                             .column_kinds
@@ -778,6 +782,7 @@ fn block_node_to_clipboard_block(block: &BlockNode) -> ClipboardBlock {
         }
         BlockKind::Grid { kind, data, table } => {
             let clipboard_table = ClipboardTable {
+                borderless: table.border_style.is_invisible(),
                 column_kinds: table.column_kinds.clone(),
                 rows: table
                     .rows
@@ -977,6 +982,7 @@ fn extract_partial_node(
             let clipboard_table = ClipboardTable {
                 rows,
                 column_kinds: Default::default(),
+                borderless: table.border_style.is_invisible(),
             };
             if kind.as_ref() == block_kinds::TABLE {
                 Some(ClipboardBlock::Table(clipboard_table))
@@ -1161,7 +1167,7 @@ fn clipboard_block_to_node(
                     columns: vec![ColumnSpec::Auto; column_count],
                     column_kinds: table.column_kinds.clone(),
                     rows,
-                    border_style: TableBorderStyle::default(),
+                    border_style: TableBorderStyle::for_table(table.borderless),
                 }),
                 BlockStyle::default(),
             )
@@ -1279,7 +1285,7 @@ fn clipboard_block_to_node(
                         columns: vec![ColumnSpec::Auto; column_count],
                         column_kinds: table.column_kinds.clone(),
                         rows,
-                        border_style: TableBorderStyle::default(),
+                        border_style: TableBorderStyle::for_table(table.borderless),
                     },
                 ),
                 BlockStyle::default(),

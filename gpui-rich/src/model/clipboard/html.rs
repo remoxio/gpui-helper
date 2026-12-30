@@ -145,6 +145,9 @@ fn write_single_block_html(
         }
         ClipboardBlock::Table(table) => {
             output.push_str("<table");
+            if !table.borderless {
+                output.push_str(" border=\"1\" style=\"border-collapse:collapse\"");
+            }
             if !table.column_kinds.is_empty() {
                 output.push_str(" data-rich-column-kinds=\"");
                 for (index, (column, kind)) in table.column_kinds.iter().enumerate() {
@@ -694,6 +697,80 @@ fn decode_html_entities(input: &str) -> String {
     output
 }
 
+/// Named entities common in mail beyond the XML five.
+const NAMED_ENTITIES: &[(&str, &str)] = &[
+    ("middot", "·"),
+    ("bull", "•"),
+    ("hellip", "…"),
+    ("ndash", "–"),
+    ("mdash", "—"),
+    ("lsquo", "‘"),
+    ("rsquo", "’"),
+    ("sbquo", "‚"),
+    ("ldquo", "“"),
+    ("rdquo", "”"),
+    ("bdquo", "„"),
+    ("laquo", "«"),
+    ("raquo", "»"),
+    ("lsaquo", "‹"),
+    ("rsaquo", "›"),
+    ("copy", "©"),
+    ("reg", "®"),
+    ("trade", "™"),
+    ("euro", "€"),
+    ("pound", "£"),
+    ("yen", "¥"),
+    ("cent", "¢"),
+    ("deg", "°"),
+    ("times", "×"),
+    ("divide", "÷"),
+    ("plusmn", "±"),
+    ("sect", "§"),
+    ("para", "¶"),
+    ("dagger", "†"),
+    ("rarr", "→"),
+    ("larr", "←"),
+    ("uarr", "↑"),
+    ("darr", "↓"),
+    ("check", "✓"),
+    ("shy", "\u{ad}"),
+    ("zwnj", "\u{200c}"),
+    ("zwj", "\u{200d}"),
+    ("ensp", "\u{2002}"),
+    ("emsp", "\u{2003}"),
+    ("thinsp", "\u{2009}"),
+    ("iexcl", "¡"),
+    ("iquest", "¿"),
+    ("szlig", "ß"),
+    ("auml", "ä"),
+    ("ouml", "ö"),
+    ("uuml", "ü"),
+    ("Auml", "Ä"),
+    ("Ouml", "Ö"),
+    ("Uuml", "Ü"),
+    ("aacute", "á"),
+    ("eacute", "é"),
+    ("iacute", "í"),
+    ("oacute", "ó"),
+    ("uacute", "ú"),
+    ("Aacute", "Á"),
+    ("Eacute", "É"),
+    ("Iacute", "Í"),
+    ("Oacute", "Ó"),
+    ("Uacute", "Ú"),
+    ("agrave", "à"),
+    ("egrave", "è"),
+    ("ograve", "ò"),
+    ("ccedil", "ç"),
+    ("ntilde", "ñ"),
+    ("ecirc", "ê"),
+    ("ocirc", "ô"),
+    ("odblac", "ő"),
+    ("udblac", "ű"),
+    ("Odblac", "Ő"),
+    ("Udblac", "Ű"),
+];
+
 fn decode_single_entity(entity: &str) -> Option<String> {
     match entity {
         "amp" => Some("&".into()),
@@ -702,6 +779,9 @@ fn decode_single_entity(entity: &str) -> Option<String> {
         "quot" => Some("\"".into()),
         "apos" => Some("'".into()),
         "nbsp" => Some(" ".into()),
+        _ if let Some((_, text)) = NAMED_ENTITIES.iter().find(|(name, _)| *name == entity) => {
+            Some((*text).into())
+        }
         _ => {
             let num = entity.strip_prefix('#')?;
             let code_point =
@@ -754,6 +834,7 @@ struct ListContext {
 }
 
 struct TableBuildState {
+    borderless: bool,
     rows: Vec<ClipboardTableRow>,
     column_kinds: BTreeMap<usize, PlaceholderKind>,
     current_row: Option<ClipboardTableRow>,
@@ -1102,7 +1183,11 @@ impl HtmlFragmentParser {
             }
             "table" => {
                 self.flush_current_block();
+                let bordered = attr_value(attrs, "border")
+                    .is_some_and(|border| border.trim() != "0")
+                    || attr_value(attrs, "style").is_some_and(|style| style.contains("border"));
                 self.table_stack.push(TableBuildState {
+                    borderless: !bordered,
                     rows: Vec::new(),
                     column_kinds: attr_value(attrs, "data-rich-column-kinds")
                         .unwrap_or_default()
@@ -1390,6 +1475,7 @@ fn finish_table_state(mut state: TableBuildState) -> ClipboardTable {
     ClipboardTable {
         rows: state.rows,
         column_kinds: state.column_kinds,
+        borderless: state.borderless,
     }
 }
 

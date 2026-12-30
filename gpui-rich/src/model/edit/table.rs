@@ -1195,6 +1195,7 @@ fn replace_cell(document: &mut Document, cell: &mut TableCell, mut blocks: Vec<B
 fn tsv_table(text: &str) -> ClipboardTable {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     ClipboardTable {
+        borderless: false,
         column_kinds: Default::default(),
         rows: normalized
             .strip_suffix('\n')

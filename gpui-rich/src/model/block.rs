@@ -339,6 +339,26 @@ pub struct TableBorderStyle {
     pub color: RgbaColor,
 }
 
+impl TableBorderStyle {
+    /// Lines drawn clear, for a table laid out without them.
+    pub const INVISIBLE: Self = Self {
+        width_pt: 0.75,
+        color: RgbaColor::rgba(0, 0, 0, 0),
+    };
+
+    pub fn for_table(borderless: bool) -> Self {
+        if borderless {
+            Self::INVISIBLE
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn is_invisible(&self) -> bool {
+        self.color.a == 0
+    }
+}
+
 impl Default for TableBorderStyle {
     fn default() -> Self {
         Self {
