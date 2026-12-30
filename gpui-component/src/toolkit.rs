@@ -221,15 +221,44 @@ pub(crate) fn slices(scale: f32, [left, middle, right]: [Arc<RenderImage>; 3]) -
         let middle_width = (size.width - left_width - right_width).max(px(0.));
         let part = |x: Pixels, width: Pixels| Bounds::new(point(origin.x + x, origin.y), gpui::size(width, size.height));
         // Narrower than both ends (a small icon button): each end cut to its half, its outer edge kept.
-        let (left_shown, right_shown) = (left_width.min(size.width / 2.), right_width.min(size.width / 2.));
+        let (left_shown, right_shown) = (left_width.min(size.width / 2.).floor(), right_width.min(size.width - (size.width / 2.).floor()));
         let left_part = part(px(0.), left_shown);
         let middle_part = part(left_shown, middle_width);
         let right_part = part(size.width - right_shown, right_shown);
         let (left_image, right_image) = (part(px(0.), left_width), part(size.width - right_width, right_width));
         // The strip's middle half stretched: its edges would blend in the atlas' next image.
         let strip = part(left_width - middle_width / 2., middle_width * 2.);
-        vec![(left, left_part, left_image), (middle, middle_part, strip), (right, right_part, right_image)]
+        let height = px(left.size(0).height.0 as f32 / scale);
+        [(left, left_part, left_image), (middle, middle_part, strip), (right, right_part, right_image)]
+            .into_iter()
+            .flat_map(|(image, shown, at)| {
+                rows(height, origin.y, size.height).map(move |(shown_y, at_y)| {
+                    let shown = Bounds::new(point(shown.origin.x, shown_y.0), gpui::size(shown.size.width, shown_y.1));
+                    let at = Bounds::new(point(at.origin.x, at_y.0), gpui::size(at.size.width, at_y.1));
+                    (image.clone(), shown, at)
+                })
+            })
+            .filter(|(_, shown, _)| shown.size.width > px(0.) && shown.size.height > px(0.))
+            .collect()
     })
+}
+
+/// A strip `height` high over `room` from `top`: its top and bottom halves as drawn,
+/// cut to half the room when shorter, its middle row stretched between; each
+/// part's (top, height) shown and where the whole image goes for it.
+/// Squeezed or stretched whole, its 1px edges would blur.
+fn rows(height: Pixels, top: Pixels, room: Pixels) -> [((Pixels, Pixels), (Pixels, Pixels)); 3] {
+    let half = height / 2.;
+    // On a whole pixel, or the edge of a part blurs.
+    let (top_end, bottom_end) = (half.min(room / 2.).floor(), half.min(room - (room / 2.).floor()));
+    let middle = (room - half * 2.).max(px(0.));
+    let row = px(1.);
+    let k = middle / row;
+    [
+        ((top, top_end), (top, height)),
+        ((top + half, middle), (top + half - (half - row / 2.) * k, height * k)),
+        ((top + room - bottom_end, bottom_end), (top + room - height, height)),
+    ]
 }
 
 /// An image drawn whole, `scale` to a pixel, stretched over its place: its
