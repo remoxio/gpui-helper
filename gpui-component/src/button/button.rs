@@ -756,13 +756,18 @@ impl RenderOnce for Button {
             .then(|| crate::toolkit::drawn(cx, |controls| controls.toggle.as_ref()))
             .flatten();
         // SparkCommander patch: a flat button as the Qt style draws a tool button, see `ToolkitTool`.
-        let qt_tool = (self.variant == ButtonVariant::Ghost)
+        // Not a ribbon's tall button: the strips, stretched up, blur their 1px edge.
+        let qt_tool = (self.variant == ButtonVariant::Ghost && self.stacked.is_none())
             .then(|| cx.try_global::<crate::ToolkitControls>())
             .flatten()
             .and_then(|controls| Some((controls.scale, controls.tool.clone()?)));
         let selected_style = match toggle.is_some() || qt_tool.is_some() {
             true => ButtonVariantStyle { bg: cx.theme().transparent.into(), ..style.selected(self.outline, cx) },
             false => style.selected(self.outline, cx),
+        };
+        let selected_style = match self.stacked {
+            Some(_) => ButtonVariantStyle { border: cx.theme().ring, ..selected_style },
+            None => selected_style,
         };
         let disabled_style = style.disabled(self.outline, cx);
         let tool_size = match (&qt_tool, &qt) {
@@ -907,12 +912,12 @@ impl RenderOnce for Button {
                     return this;
                 }
                 let hover_style = style.hovered(self.outline, cx);
-                this.bg(hover_style.bg)
-                    .border_color(hover_style.border)
-                    .text_color(hover_style.fg)
+                let border = if self.stacked.is_some() { cx.theme().ring } else { hover_style.border };
+                this.bg(hover_style.bg).border_color(border).text_color(hover_style.fg)
             })
             .line_height(relative(1.25))
-            .when(self.stacked.is_some(), |this| this.items_start())
+            // A ribbon's button: a 1px edge on hover and while open, as Office's.
+            .when(self.stacked.is_some(), |this| this.items_start().border_1())
             .refine_style(&instance_style);
 
         // The explicit name wins: it exists precisely for the cases where the
@@ -971,11 +976,11 @@ impl RenderOnce for Button {
             })
             .children(children)
             .when(self.dropdown_caret, |this| {
-                let caret = Caret::new(self.size).text_color(normal_style.fg.opacity(0.75));
+                let caret = |size| Caret::new(size).text_color(normal_style.fg.opacity(0.75));
                 match self.stacked {
-                    // A ribbon's caret has its own row under the label.
-                    Some(_) => this.child(div().flex_none().h(gpui::px(12.)).flex().items_center().child(caret)),
-                    None => this.when(has_content, |this| this.justify_between()).child(caret),
+                    // A ribbon's caret has its own row under the label, a glyph no taller than it.
+                    Some(_) => this.child(div().flex_none().mt(gpui::px(2.)).h(gpui::px(12.)).flex().items_center().child(caret(Size::XSmall))),
+                    None => this.when(has_content, |this| this.justify_between()).child(caret(self.size)),
                 }
             });
         root.role(self.role.resolve(|| {
