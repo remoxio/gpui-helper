@@ -12,3 +12,4 @@ Changes from the published crate:
 - HTML export: pictures go out with `src`, which mail readers load, not `data-asset-id`.
 - Paste: HTML other programs put on the Linux clipboard (after `text/html\n` in the metadata) pastes formatted.
 - HTML import: a table without a `border` (layout tables in mail) draws its lines clear; common named entities (`&middot;`, `&mdash;`, …) decode.
+- HTML: a block's last `<br>` ends its line instead of adding one, and empty lines go out as `<p><br></p>`, as browsers and mail readers expect.

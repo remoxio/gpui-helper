@@ -45,3 +45,11 @@ fn layout_tables_stay_borderless_and_entities_decode() {
         "{html}"
     );
 }
+
+#[test]
+fn empty_lines_keep_their_height_and_a_last_break_adds_none() {
+    assert_eq!(
+        round_trip("<p>a</p><p><br></p><p>b<br></p><p>c<br><br></p>"),
+        "<p>a</p><p><br></p><p>b</p><p>c<br><br></p>"
+    );
+}

@@ -97,6 +97,18 @@ pub(super) fn write_blocks_html(
     }
 }
 
+/// A line's content, with the <br> browsers need to give an empty or break-ended line its height.
+fn write_line_html(
+    content: &InlineContent,
+    formatter: &dyn ClipboardCustomFormatter,
+    output: &mut String,
+) {
+    write_inline_html(content, formatter, output);
+    if content.text.is_empty() || content.text.ends_with('\n') {
+        output.push_str("<br>");
+    }
+}
+
 fn write_single_block_html(
     block: &ClipboardBlock,
     formatter: &dyn ClipboardCustomFormatter,
@@ -107,7 +119,7 @@ fn write_single_block_html(
             output.push_str("<p");
             write_align_style_attr(*align, output);
             output.push('>');
-            write_inline_html(content, formatter, output);
+            write_line_html(content, formatter, output);
             output.push_str("</p>");
         }
         ClipboardBlock::Heading {
@@ -119,12 +131,12 @@ fn write_single_block_html(
             output.push_str(&format!("<h{clamped}"));
             write_align_style_attr(*align, output);
             output.push('>');
-            write_inline_html(content, formatter, output);
+            write_line_html(content, formatter, output);
             output.push_str(&format!("</h{clamped}>"));
         }
         ClipboardBlock::ListItem { content, .. } => {
             output.push_str("<li>");
-            write_inline_html(content, formatter, output);
+            write_line_html(content, formatter, output);
             output.push_str("</li>");
         }
         ClipboardBlock::Blockquote(children) => {
@@ -931,9 +943,16 @@ impl HtmlFragmentParser {
     }
 
     fn flush_current_block(&mut self) {
-        let Some(pending) = self.current_block.take() else {
+        let Some(mut pending) = self.current_block.take() else {
             return;
         };
+        // As in browsers, a block's last <br> ends its line rather than adding an empty one.
+        if !matches!(pending.kind, PendingBlockKind::CodeBlock { .. })
+            && pending.content.text.ends_with('\n')
+        {
+            let end = pending.content.len();
+            pending.content.delete_range(end - 1..end);
+        }
         let block = match pending.kind {
             PendingBlockKind::Paragraph { align } => ClipboardBlock::Paragraph {
                 content: pending.content,
