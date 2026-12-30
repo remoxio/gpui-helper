@@ -332,6 +332,8 @@ fn mouse_event(position: gpui_kit::Point<gpui_kit::Pixels>, modifiers: u32) -> M
     }
 }
 
+// The flags are u32 on Linux and i32 on Windows.
+#[allow(clippy::unnecessary_cast)]
 fn event_flags(modifiers: &gpui_kit::Modifiers) -> u32 {
     use sys::cef_event_flags_t as F;
     let mut flags = 0;
@@ -347,16 +349,17 @@ fn event_flags(modifiers: &gpui_kit::Modifiers) -> u32 {
     if modifiers.platform {
         flags |= F::EVENTFLAG_COMMAND_DOWN.0;
     }
-    flags
+    flags as u32
 }
 
+#[allow(clippy::unnecessary_cast)]
 fn button_flag(button: Option<gpui_kit::MouseButton>) -> u32 {
     use gpui_kit::MouseButton;
     use sys::cef_event_flags_t as F;
     match button {
-        Some(MouseButton::Left) => F::EVENTFLAG_LEFT_MOUSE_BUTTON.0,
-        Some(MouseButton::Middle) => F::EVENTFLAG_MIDDLE_MOUSE_BUTTON.0,
-        Some(MouseButton::Right) => F::EVENTFLAG_RIGHT_MOUSE_BUTTON.0,
+        Some(MouseButton::Left) => F::EVENTFLAG_LEFT_MOUSE_BUTTON.0 as u32,
+        Some(MouseButton::Middle) => F::EVENTFLAG_MIDDLE_MOUSE_BUTTON.0 as u32,
+        Some(MouseButton::Right) => F::EVENTFLAG_RIGHT_MOUSE_BUTTON.0 as u32,
         _ => 0,
     }
 }

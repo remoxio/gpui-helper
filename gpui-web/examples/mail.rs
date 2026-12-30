@@ -1,4 +1,5 @@
 // A reply to an HTML mail in Chromium: `cargo run -p gpui-web --example mail [mail.html]`.
+// With `--check` it opens no window, edits the reply itself and exits with 0 when all came back right.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +18,20 @@ content="default-src 'none'; img-src data: http: https: cid:; style-src 'unsafe-
 box-sizing: border-box } blockquote { margin: 12px 0; padding-left: 12px; border-left: 3px solid #ccc }</style>
 </head><body><div id="editor" contenteditable="true"></div></body></html>"#;
 
+const EDIT: &str = "document.execCommand('insertText', false, 'árvíztűrő 日本 😀'); \
+    document.execCommand('bold'); document.execCommand('insertText', false, 'bold'); setTimeout(report, 2000)";
+const CHECKS: [&str; 5] = [
+    "bold;\\\">bold</span>",
+    "árvíztűrő 日本 😀",
+    "\"unchanged\":true",
+    "\"pictures\":[120,300,300,",
+    "\"hostile\":false",
+];
+
+fn checking() -> bool {
+    std::env::args().any(|arg| arg == "--check")
+}
+
 struct Mail {
     page: Option<Entity<WebView>>,
     pictures: Arc<AtomicBool>,
@@ -26,11 +41,12 @@ struct Mail {
 
 impl Mail {
     fn new(cx: &mut Context<Self>) -> Self {
+        let check = checking();
         let mail = std::env::args()
             .nth(1)
             .and_then(|file| std::fs::read_to_string(file).ok());
         let mail = mail.unwrap_or_else(|| include_str!("mail.html").to_string());
-        let pictures = Arc::new(AtomicBool::new(false));
+        let pictures = Arc::new(AtomicBool::new(check));
         let allowed = pictures.clone();
         // Stands in for the app's own picture loading and its rules.
         let load = move |url: &str| {
@@ -63,6 +79,18 @@ impl Mail {
                             "openReply('On Wed 2026-12-30, Northwind wrote:', {})",
                             quoted(&mail)
                         ));
+                        if check {
+                            page.run(EDIT);
+                        }
+                    }
+                    WebViewEvent::Message(message) if check => {
+                        println!("{message}");
+                        let wrong = CHECKS.iter().find(|part| !message.contains(*part));
+                        println!(
+                            "{}",
+                            wrong.map_or("ok".into(), |part| format!("missing: {part}"))
+                        );
+                        std::process::exit(wrong.is_some() as i32);
                     }
                     WebViewEvent::Message(message) => {
                         println!("{message}");
@@ -123,6 +151,23 @@ impl Render for Mail {
 
 fn main() {
     gpui_web::run_subprocess();
+    if checking() {
+        return gpui_kit::platform::headless().run(|cx: &mut App| {
+            gpui_web::init(cx);
+            let mail = cx.new(Mail::new);
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(20))
+                    .await;
+                eprintln!(
+                    "No answer. {}",
+                    mail.read_with(cx, |mail, _| mail.status.clone())
+                );
+                std::process::exit(2);
+            })
+            .detach();
+        });
+    }
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
         gpui_web::init(cx);
