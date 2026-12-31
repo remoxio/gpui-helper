@@ -7,12 +7,11 @@ mod browser;
 #[cfg(target_os = "macos")]
 mod mac;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use gpui_kit::prelude::*;
@@ -20,7 +19,7 @@ use gpui_kit::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels,
-    Point, RenderImage, ScrollEvent, Task, UTF16Selection, Window, canvas, div, img, px,
+    Point, RenderImage, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, img, px,
 };
 
 const CONTEXT: &str = "WebView";
@@ -75,8 +74,10 @@ pub enum WebViewEvent {
     Message(String),
     /// A picture without text was pasted.
     PastedImage(gpui_kit::Image),
-    /// A link was clicked.
+    /// A link was clicked, or the page itself tried to go there.
     Link(String),
+    /// The PDF asked for with [`WebView::print_pdf`] is written, or could not be.
+    Printed(bool),
     /// Chromium's process for the page ended; open a new view.
     Crashed,
 }
@@ -94,7 +95,39 @@ pub struct WebView {
     // Text the input method is still composing.
     marked: Option<String>,
     told_loaded: bool,
-    _poll: Task<()>,
+    hidden: Cell<bool>,
+}
+
+thread_local! {
+    // None until the first view starts the pump.
+    static VIEWS: RefCell<Option<Vec<WeakEntity<WebView>>>> = const { RefCell::new(None) };
+}
+
+// Runs Chromium's work, one task for all views, and brings them what came of it.
+fn pump_views(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            browser::work(cx.background_executor()).await;
+            // Chromium's shutdown, run as the app quits, turns the run loop and so wakes this up while the
+            // app is still taken: updating a view then would panic.
+            if !browser::running() {
+                break;
+            }
+            // Outside any update: CEF's callbacks only touch the surfaces.
+            browser::pump();
+            let views = VIEWS.with_borrow(|views| views.clone().unwrap_or_default());
+            for view in views {
+                if view.update(cx, |view, cx| view.sync(cx)).is_err() {
+                    VIEWS.with_borrow_mut(|views| {
+                        views
+                            .iter_mut()
+                            .for_each(|views| views.retain(|known| *known != view))
+                    });
+                }
+            }
+        }
+    })
+    .detach();
 }
 
 impl EventEmitter<WebViewEvent> for WebView {}
@@ -123,7 +156,7 @@ impl WebView {
             base64::engine::general_purpose::STANDARD.encode(html)
         );
         let browser = browser::open(&url, surface.clone(), pictures)?;
-        Some(cx.new(|cx| Self {
+        let view = cx.new(|cx| Self {
             browser,
             surface,
             focus: cx.focus_handle(),
@@ -134,28 +167,17 @@ impl WebView {
             scrolled: (0., 0.),
             marked: None,
             told_loaded: false,
-            // shortcut: every view pumps CEF 125 times a second; use on_schedule_message_pump_work if that shows.
-            _poll: cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(8))
-                        .await;
-                    // Chromium's shutdown, run as the app quits, turns the run loop and so wakes this up while the
-                    // app is still taken: updating the view then would panic.
-                    if !browser::running() {
-                        break;
-                    }
-                    // Outside any update: CEF's callbacks only touch the surface.
-                    browser::pump();
-                    if this
-                        .update(cx, |view: &mut Self, cx| view.sync(cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }),
-        }))
+            hidden: Cell::default(),
+        });
+        let first = VIEWS.with_borrow_mut(|views| {
+            let first = views.is_none();
+            views.get_or_insert_default().push(view.downgrade());
+            first
+        });
+        if first {
+            pump_views(cx);
+        }
+        Some(view)
     }
 
     /// Runs a script of the app's in the page.
@@ -171,6 +193,23 @@ impl WebView {
         ))
     }
 
+    /// The selection to the clipboard.
+    pub fn copy(&self) {
+        self.run(&format!("{COPY}(false)"))
+    }
+
+    /// Whether the page is out of sight, so it is not drawn for nobody.
+    pub fn hide(&self, hidden: bool) {
+        if self.hidden.replace(hidden) != hidden {
+            browser::hide(&self.browser, hidden);
+        }
+    }
+
+    /// Writes the page as a PDF on A4; [`WebViewEvent::Printed`] tells when it is there.
+    pub fn print_pdf(&self, path: &Path) {
+        browser::print_pdf(&self.browser, path, self.surface.clone())
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
         let mut surface = self.surface.borrow_mut();
         let (frame, cursor) = (surface.frame.take(), surface.cursor);
@@ -179,7 +218,11 @@ impl WebView {
             std::mem::take(&mut surface.messages),
             std::mem::take(&mut surface.links),
         );
+        let printed = surface.printed.take();
         drop(surface);
+        if let Some(written) = printed {
+            cx.emit(WebViewEvent::Printed(written));
+        }
         if loaded && !std::mem::replace(&mut self.told_loaded, true) {
             cx.emit(WebViewEvent::Loaded);
         }
@@ -230,9 +273,10 @@ impl WebView {
                 "z" if held.shift && cfg!(target_os = "macos") => {
                     return self.run("document.execCommand('redo')");
                 }
-                "a" | "b" | "i" | "u" | "z" if cfg!(target_os = "macos") => {
+                // The browser's own, not the page's, where nothing is edited.
+                "a" => return self.run("document.execCommand('selectAll')"),
+                "b" | "i" | "u" | "z" if cfg!(target_os = "macos") => {
                     let command = match key {
-                        "a" => "selectAll",
                         "b" => "bold",
                         "i" => "italic",
                         "u" => "underline",

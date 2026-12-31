@@ -97,6 +97,7 @@ impl Mail {
                         this.status = message.chars().take(160).collect();
                     }
                     WebViewEvent::Link(link) => this.status = format!("Link: {link}"),
+                    WebViewEvent::Printed(_) => {}
                     WebViewEvent::PastedImage(_) => this.status = "A picture was pasted.".into(),
                     WebViewEvent::Crashed => this.status = "The page's process ended.".into(),
                 }

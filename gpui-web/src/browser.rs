@@ -3,7 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc as StdRc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
 
 use cef::{args::Args, *};
 use gpui_kit::{Bounds, Pixels, point, px, size};
@@ -24,6 +26,8 @@ pub struct Surface {
     pub cursor: gpui_kit::CursorStyle,
     pub loaded: bool,
     pub crashed: bool,
+    // Whether the last PDF asked for was written.
+    pub printed: Option<bool>,
     pub messages: Vec<String>,
     pub links: Vec<String>,
     // Where the text being composed is, for the input method's window.
@@ -100,6 +104,41 @@ pub fn start(data: &Path) -> bool {
     })
 }
 
+// When Chromium next wants to run, told from any of its threads, and who waits for that.
+static SCHEDULE: Mutex<(Option<Instant>, Option<Waker>)> = Mutex::new((None, None));
+// Chromium does not announce all of its work: it is run at least this often.
+const LONGEST_WAIT: Duration = Duration::from_millis(33);
+// Room for the app between two runs.
+const SHORTEST_WAIT: Duration = Duration::from_millis(4);
+
+// Until Chromium has something to do.
+pub async fn work(executor: &gpui_kit::BackgroundExecutor) {
+    executor.timer(SHORTEST_WAIT).await;
+    let latest = Instant::now() + LONGEST_WAIT;
+    loop {
+        let mut due = latest;
+        if let Some(at) = SCHEDULE.lock().unwrap_or_else(PoisonError::into_inner).0 {
+            due = due.min(at);
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            SCHEDULE.lock().unwrap_or_else(PoisonError::into_inner).0 = None;
+            return;
+        }
+        // Woken early by a new schedule, or in time.
+        let mut timer = std::pin::pin!(executor.timer(left));
+        std::future::poll_fn(|cx| {
+            let mut schedule = SCHEDULE.lock().unwrap_or_else(PoisonError::into_inner);
+            if schedule.0.is_some_and(|at| at < due) {
+                return Poll::Ready(());
+            }
+            schedule.1 = Some(cx.waker().clone());
+            timer.as_mut().poll(cx)
+        })
+        .await;
+    }
+}
+
 pub fn pump() {
     if running() {
         do_message_loop_work();
@@ -153,6 +192,31 @@ fn with_host(browser: &Browser, run: impl FnOnce(BrowserHost)) {
 
 pub fn close(browser: &Browser) {
     with_host(browser, |host| host.close_browser(1))
+}
+
+// A page not shown is not drawn either: its moving pictures would go on for nobody.
+pub fn hide(browser: &Browser, hidden: bool) {
+    with_host(browser, |host| host.was_hidden(hidden as _))
+}
+
+// On A4, unless the page asks for another size.
+pub fn print_pdf(browser: &Browser, path: &Path, surface: SharedSurface) {
+    let settings = PdfPrintSettings {
+        print_background: 1,
+        scale: 1.,
+        paper_width: 8.27,
+        paper_height: 11.69,
+        prefer_css_page_size: 1,
+        ..Default::default()
+    };
+    let path = path.to_string_lossy();
+    with_host(browser, |host| {
+        host.print_to_pdf(
+            Some(&path.as_ref().into()),
+            Some(&settings),
+            Some(&mut Printed::new(surface)),
+        )
+    })
 }
 
 pub fn focus(browser: &Browser, focused: bool) {
@@ -436,6 +500,39 @@ wrap_app! {
 
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
             Some(Renderer::new())
+        }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(Process::new())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct Process {}
+
+    impl BrowserProcessHandler {
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            let at = Instant::now() + Duration::from_millis(delay_ms.max(0) as u64);
+            let mut schedule = SCHEDULE.lock().unwrap_or_else(PoisonError::into_inner);
+            schedule.0 = Some(schedule.0.map_or(at, |known| known.min(at)));
+            let waker = schedule.1.take();
+            drop(schedule);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+    }
+}
+
+wrap_pdf_print_callback! {
+    struct Printed {
+        surface: SharedSurface,
+    }
+
+    impl PdfPrintCallback {
+        fn on_pdf_print_finished(&self, _path: Option<&CefString>, ok: ::std::os::raw::c_int) {
+            self.surface.borrow_mut().printed = Some(ok == 1);
         }
     }
 }
