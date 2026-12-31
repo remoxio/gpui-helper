@@ -4,6 +4,8 @@ description = "Chromium (CEF, off-screen) as a GPUI Kit view, for editing and sh
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+# Tells an app's build.rs where the CEF files are.
+links = "gpui-web"
 
 [dependencies]
 gpui-kit = "0.12.0"

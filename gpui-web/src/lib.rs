@@ -17,10 +17,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels, Point,
-    RenderImage, ScrollEvent, Task, UTF16Selection, Window, canvas, div, img, px,
+    App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels,
+    Point, RenderImage, ScrollEvent, Task, UTF16Selection, Window, canvas, div, img, px,
 };
 
 const CONTEXT: &str = "WebView";
@@ -73,6 +73,8 @@ pub enum WebViewEvent {
     Loaded,
     /// What the page passed to `gpuiWeb(text)`.
     Message(String),
+    /// A picture without text was pasted.
+    PastedImage(gpui_kit::Image),
     /// A link was clicked.
     Link(String),
     /// Chromium's process for the page ended; open a new view.
@@ -248,7 +250,7 @@ impl WebView {
         }
     }
 
-    fn paste_clipboard(&self, plain: bool, cx: &App) {
+    fn paste_clipboard(&self, plain: bool, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -267,7 +269,14 @@ impl WebView {
                 "document.execCommand('insertText', false, {})",
                 quoted(&text)
             )),
-            (None, None) => {}
+            (None, None) => {
+                if let Some(image) = item.into_entries().find_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some(image),
+                    _ => None,
+                }) {
+                    cx.emit(WebViewEvent::PastedImage(image));
+                }
+            }
         }
     }
 }
@@ -436,7 +445,6 @@ impl Render for WebView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(gpui_kit::white())
             .cursor(self.cursor)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
