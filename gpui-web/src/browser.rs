@@ -21,8 +21,7 @@ pub struct Surface {
     pub width: i32,
     pub height: i32,
     pub scale: f32,
-    // Newest frame not shown yet: width, height, BGRA, in device pixels.
-    pub frame: Option<(u32, u32, Vec<u8>)>,
+    pub tiles: crate::tiles::Tiles,
     pub cursor: gpui_kit::CursorStyle,
     pub loaded: bool,
     pub crashed: bool,
@@ -109,7 +108,7 @@ static SCHEDULE: Mutex<(Option<Instant>, Option<Waker>)> = Mutex::new((None, Non
 // Chromium does not announce all of its work: it is run at least this often.
 const LONGEST_WAIT: Duration = Duration::from_millis(33);
 // Room for the app between two runs.
-const SHORTEST_WAIT: Duration = Duration::from_millis(4);
+const SHORTEST_WAIT: Duration = Duration::from_millis(1);
 
 // Until Chromium has something to do.
 pub async fn work(executor: &gpui_kit::BackgroundExecutor) {
@@ -270,6 +269,10 @@ pub fn mouse_button(
     with_host(browser, |host| {
         host.send_mouse_click_event(Some(&event), button, up as _, clicks as _)
     })
+}
+
+pub fn frame_rate(browser: &Browser, rate: i32) {
+    with_host(browser, |host| host.set_windowless_frame_rate(rate))
 }
 
 pub fn scroll(
@@ -625,7 +628,7 @@ wrap_render_handler! {
             }
             // SAFETY: CEF gives width × height BGRA pixels, valid during this call.
             let pixels = unsafe { std::slice::from_raw_parts(buffer, width as usize * height as usize * 4) };
-            self.surface.borrow_mut().frame = Some((width as u32, height as u32, pixels.to_vec()));
+            self.surface.borrow_mut().tiles.update(width as usize, height as usize, pixels);
         }
 
         fn on_ime_composition_range_changed(

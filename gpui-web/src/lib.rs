@@ -6,12 +6,12 @@
 mod browser;
 #[cfg(target_os = "macos")]
 mod mac;
+mod tiles;
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use base64::Engine as _;
 use gpui_kit::prelude::*;
@@ -19,7 +19,7 @@ use gpui_kit::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels,
-    Point, RenderImage, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, img, px,
+    Point, ScrollEvent, UTF16Selection, WeakEntity, Window, canvas, div, px,
 };
 
 const CONTEXT: &str = "WebView";
@@ -88,7 +88,8 @@ pub struct WebView {
     focus: FocusHandle,
     focused: bool,
     origin: Rc<Cell<Point<Pixels>>>,
-    image: Option<Arc<RenderImage>>,
+    // Frames a second asked of Chromium: the screen's.
+    rate: i32,
     cursor: CursorStyle,
     // Touchpad scroll too small to send yet: CEF takes whole pixels.
     scrolled: (f32, f32),
@@ -156,18 +157,27 @@ impl WebView {
             base64::engine::general_purpose::STANDARD.encode(html)
         );
         let browser = browser::open(&url, surface.clone(), pictures)?;
-        let view = cx.new(|cx| Self {
-            browser,
-            surface,
-            focus: cx.focus_handle(),
-            focused: false,
-            origin: Rc::default(),
-            image: None,
-            cursor: CursorStyle::Arrow,
-            scrolled: (0., 0.),
-            marked: None,
-            told_loaded: false,
-            hidden: Cell::default(),
+        let view = cx.new(|cx| {
+            cx.on_release(|this: &mut Self, cx| {
+                let images = this.surface.borrow_mut().tiles.take_all();
+                images
+                    .into_iter()
+                    .for_each(|image| cx.drop_image(image, None));
+            })
+            .detach();
+            Self {
+                browser,
+                surface,
+                focus: cx.focus_handle(),
+                focused: false,
+                origin: Rc::default(),
+                rate: 60,
+                cursor: CursorStyle::Arrow,
+                scrolled: (0., 0.),
+                marked: None,
+                told_loaded: false,
+                hidden: Cell::default(),
+            }
         });
         let first = VIEWS.with_borrow_mut(|views| {
             let first = views.is_none();
@@ -212,7 +222,7 @@ impl WebView {
 
     fn sync(&mut self, cx: &mut Context<Self>) {
         let mut surface = self.surface.borrow_mut();
-        let (frame, cursor) = (surface.frame.take(), surface.cursor);
+        let (old, cursor) = (surface.tiles.take_old(), surface.cursor);
         let (loaded, crashed) = (surface.loaded, std::mem::take(&mut surface.crashed));
         let (messages, links) = (
             std::mem::take(&mut surface.messages),
@@ -241,14 +251,8 @@ impl WebView {
         if std::mem::replace(&mut self.cursor, cursor) != cursor {
             cx.notify();
         }
-        // RenderImage holds BGRA, as CEF paints.
-        let buffer =
-            frame.and_then(|(width, height, bgra)| image::RgbaImage::from_raw(width, height, bgra));
-        if let Some(buffer) = buffer {
-            let frame = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-            if let Some(old) = self.image.replace(frame) {
-                cx.drop_image(old, None);
-            }
+        if let Some(old) = old {
+            old.into_iter().for_each(|image| cx.drop_image(image, None));
             cx.notify();
         }
     }
@@ -455,6 +459,14 @@ impl Render for WebView {
         if std::mem::replace(&mut self.focused, focused) != focused {
             browser::focus(&self.browser, focused);
         }
+        let screen = window
+            .refresh_interval(cx)
+            .map_or(60., |time| 1. / time.as_secs_f32());
+        let rate = self.surface.borrow().tiles.rate(screen);
+        if std::mem::replace(&mut self.rate, rate) != rate {
+            browser::frame_rate(&self.browser, rate);
+        }
+        let painted = self.surface.clone();
         let (surface, page, origin) = (
             self.surface.clone(),
             self.browser.clone(),
@@ -479,6 +491,7 @@ impl Render for WebView {
                 bounds
             },
             move |_, bounds, window, cx| {
+                painted.borrow().tiles.paint(bounds, window);
                 window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx)
             },
         )
@@ -534,12 +547,7 @@ impl Render for WebView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, _| this.released(event)),
             )
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| this.scroll(event)))
-            .children(
-                self.image
-                    .clone()
-                    .map(|image| img(image).absolute().size_full()),
-            );
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| this.scroll(event)));
         root.interactivity()
             .on_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| this.released(event)));
         root
