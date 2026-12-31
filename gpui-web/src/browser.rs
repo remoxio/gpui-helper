@@ -158,12 +158,11 @@ pub fn shutdown() {
 pub fn open(url: &str, surface: SharedSurface, pictures: Pictures) -> Option<Browser> {
     let window = WindowInfo {
         windowless_rendering_enabled: 1,
+        // It draws when `draw` says so.
+        external_begin_frame_enabled: 1,
         ..Default::default()
     };
-    let settings = BrowserSettings {
-        windowless_frame_rate: 60,
-        ..Default::default()
-    };
+    let settings = BrowserSettings::default();
     let mut client = OffscreenClient::new(
         Render::new(surface.clone()),
         Display::new(surface.clone()),
@@ -271,8 +270,14 @@ pub fn mouse_button(
     })
 }
 
+/// The screen's; Chromium draws no faster than this, however often it is asked.
 pub fn frame_rate(browser: &Browser, rate: i32) {
     with_host(browser, |host| host.set_windowless_frame_rate(rate))
+}
+
+/// Has Chromium draw what changed, its animations as they are at this moment.
+pub fn draw(browser: &Browser) {
+    with_host(browser, |host| host.send_external_begin_frame())
 }
 
 pub fn scroll(

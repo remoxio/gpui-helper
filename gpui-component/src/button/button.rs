@@ -717,9 +717,10 @@ impl RenderOnce for Button {
         let native_framed = cx.has_global::<crate::NativeControls>()
             && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Secondary);
         // SparkCommander patch: push buttons as the Qt style draws them, see `ToolkitControls`.
-        let qt = matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Default | ButtonVariant::Secondary)
-            && !self.shows_selected_style();
-        let qt = qt.then(|| cx.try_global::<crate::ToolkitControls>().cloned()).flatten();
+        let push = matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Default | ButtonVariant::Secondary);
+        let controls = push.then(|| cx.try_global::<crate::ToolkitControls>().cloned()).flatten();
+        // With its menu open it stays pressed, as Qt's; checked it takes the theme's colours at the same size.
+        let (qt, open) = (controls.clone().filter(|_| !self.selected), self.open);
         let qt_default = self.variant == ButtonVariant::Primary;
         // SparkCommander patch: AppKit's push buttons are 24 px, see `MacControls`.
         let mac_push = cx.has_global::<crate::MacControls>()
@@ -761,7 +762,7 @@ impl RenderOnce for Button {
             .then(|| cx.try_global::<crate::ToolkitControls>())
             .flatten()
             .and_then(|controls| Some((controls.scale, controls.tool.clone()?)));
-        let selected_style = match toggle.is_some() || qt_tool.is_some() {
+        let selected_style = match toggle.is_some() || qt_tool.is_some() || qt.is_some() {
             true => ButtonVariantStyle { bg: cx.theme().transparent.into(), ..style.selected(self.outline, cx) },
             false => style.selected(self.outline, cx),
         };
@@ -770,7 +771,7 @@ impl RenderOnce for Button {
             None => selected_style,
         };
         let disabled_style = style.disabled(self.outline, cx);
-        let tool_size = match (&qt_tool, &qt) {
+        let tool_size = match (&qt_tool, &controls) {
             (Some((_, tool)), _) => Some(tool.clone()),
             (None, Some(qt)) => qt.tool.clone(),
             _ => None,
@@ -1044,7 +1045,7 @@ impl RenderOnce for Button {
                 _ => &qt.button[qt_default as usize],
             };
             this.child(crate::toolkit::layers(crate::toolkit::BUTTON, disabled, |state| {
-                crate::toolkit::button_layer(qt, parts, state)
+                crate::toolkit::button_layer(qt, parts, if open && !disabled { crate::toolkit::PRESSED } else { state })
             }))
         })
         .when_some(qt_tool, |this, (scale, tool)| {

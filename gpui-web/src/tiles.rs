@@ -56,20 +56,15 @@ impl Tiles {
         self.load = self.load.max(sent as f32);
     }
 
-    /// Frames a second Chromium is asked for: the screen's, less for a pane so large that copying it falls
-    /// behind and stutters.
-    pub fn rate(&self, screen: f32) -> i32 {
+    /// Chromium draws at every this many frames of the screen: at each, less often for a pane so large that
+    /// copying it falls behind. Whole frames, as anything between stutters.
+    pub fn every(&self, screen: f32) -> u32 {
         // shortcut: measured on one middling card (RX 5700 XT); measure at run time if others stutter.
         const TAKEN: f32 = 480e6;
         const SENT: f32 = 320e6;
         let area = (self.width * self.height).max(1) as f32;
         let most = (TAKEN / area).min(SENT / self.load.max(1.)).max(30.);
-        // In steps, so it does not change at every frame.
-        if most < screen {
-            (most / 10.) as i32 * 10
-        } else {
-            screen.round() as i32
-        }
+        (screen / most - 0.05).ceil().max(1.) as u32
     }
 
     /// The squares replaced since the last call, None when nothing changed.
@@ -107,22 +102,22 @@ mod tests {
     use super::Tiles;
 
     #[test]
-    fn asks_for_the_screens_rate_as_far_as_it_holds() {
-        let rate = |width, height, load, screen| {
+    fn draws_at_each_frame_as_far_as_it_holds() {
+        let every = |width, height, load, screen| {
             Tiles {
                 width,
                 height,
                 load,
                 ..Default::default()
             }
-            .rate(screen)
+            .every(screen)
         };
-        assert_eq!(rate(1000, 700, 700e3, 119.97), 120);
-        assert_eq!(rate(2958, 1210, 1e6, 119.97), 120);
-        assert_eq!(rate(2958, 1210, 3.58e6, 119.97), 80);
-        assert_eq!(rate(4458, 1290, 1e6, 119.97), 80);
-        assert_eq!(rate(4458, 1290, 5.75e6, 59.98), 50);
-        assert_eq!(rate(5120, 2880, 14e6, 144.), 30);
+        assert_eq!(every(1000, 700, 700e3, 119.97), 1);
+        assert_eq!(every(2958, 1210, 1e6, 119.97), 1);
+        assert_eq!(every(2958, 1210, 3.58e6, 119.97), 2);
+        assert_eq!(every(4458, 1290, 1e6, 119.97), 2);
+        assert_eq!(every(4458, 1290, 5.75e6, 59.98), 2);
+        assert_eq!(every(5120, 2880, 14e6, 144.), 5);
     }
 
     #[test]

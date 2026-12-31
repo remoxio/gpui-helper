@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use gpui_kit::prelude::*;
@@ -24,6 +25,11 @@ use gpui_kit::{
 
 const CONTEXT: &str = "WebView";
 const PIXELS_PER_LINE: f32 = 40.;
+// How long the page is drawn at every frame of the screen after the app did something to it, or it changed.
+const AFTER_INPUT: Duration = Duration::from_millis(500);
+const AFTER_CHANGE: Duration = Duration::from_millis(100);
+// How often otherwise, for what a page starts by itself, as a blinking caret.
+const IDLE: Duration = Duration::from_millis(100);
 // The clipboard's HTML as gpui-pre-linux (patched) shares it with other programs.
 const HTML_MARK: &str = "text/html\n";
 
@@ -88,8 +94,14 @@ pub struct WebView {
     focus: FocusHandle,
     focused: bool,
     origin: Rc<Cell<Point<Pixels>>>,
-    // Frames a second asked of Chromium: the screen's.
+    // Until when the page is drawn in step with the screen.
+    lively: Cell<Instant>,
+    // When the screen's next frame was asked for, while it is awaited.
+    awaiting: Option<Instant>,
+    frames: u32,
+    // The screen's rate, as told to Chromium.
     rate: i32,
+    drawn: Instant,
     cursor: CursorStyle,
     // Touchpad scroll too small to send yet: CEF takes whole pixels.
     scrolled: (f32, f32),
@@ -171,7 +183,11 @@ impl WebView {
                 focus: cx.focus_handle(),
                 focused: false,
                 origin: Rc::default(),
-                rate: 60,
+                lively: Cell::new(Instant::now() + AFTER_INPUT),
+                awaiting: None,
+                frames: 0,
+                rate: 0,
+                drawn: Instant::now(),
                 cursor: CursorStyle::Arrow,
                 scrolled: (0., 0.),
                 marked: None,
@@ -192,6 +208,7 @@ impl WebView {
 
     /// Runs a script of the app's in the page.
     pub fn run(&self, script: &str) {
+        self.stir(AFTER_INPUT);
         browser::run_script(&self.browser, script)
     }
 
@@ -212,6 +229,7 @@ impl WebView {
     pub fn hide(&self, hidden: bool) {
         if self.hidden.replace(hidden) != hidden {
             browser::hide(&self.browser, hidden);
+            self.stir(AFTER_INPUT);
         }
     }
 
@@ -220,7 +238,55 @@ impl WebView {
         browser::print_pdf(&self.browser, path, self.surface.clone())
     }
 
+    fn stir(&self, time: Duration) {
+        self.lively
+            .set(self.lively.get().max(Instant::now() + time));
+    }
+
+    // One picture of the page for each frame of the screen while something moves: on a timer of its own
+    // Chromium drifts against the screen, and a scroll stands still at one frame and jumps at the next.
+    fn beat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A window out of sight gets no frames, one closed never answers.
+        let waits = self
+            .awaiting
+            .is_some_and(|since| since.elapsed() < AFTER_INPUT);
+        if waits || self.hidden.get() || Instant::now() > self.lively.get() {
+            return;
+        }
+        self.awaiting = Some(Instant::now());
+        cx.on_next_frame(window, |this, window, cx| {
+            this.awaiting = None;
+            this.frames = this.frames.wrapping_add(1);
+            let screen = window
+                .refresh_interval(cx)
+                .map_or(60., |time| 1. / time.as_secs_f32());
+            let rate = screen.round() as i32;
+            if std::mem::replace(&mut this.rate, rate) != rate {
+                browser::frame_rate(&this.browser, rate);
+            }
+            let every = this.surface.borrow().tiles.every(screen);
+            if this.frames.is_multiple_of(every) {
+                this.draw();
+            }
+            this.beat(window, cx);
+        });
+    }
+
+    fn draw(&mut self) {
+        self.drawn = Instant::now();
+        if !self.hidden.get() {
+            browser::draw(&self.browser);
+        }
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if self.drawn.elapsed() > IDLE {
+            self.draw();
+        }
+        if self.awaiting.is_none() && !self.hidden.get() && Instant::now() < self.lively.get() {
+            // Rendering starts the beat.
+            cx.notify();
+        }
         let mut surface = self.surface.borrow_mut();
         let (old, cursor) = (surface.tiles.take_old(), surface.cursor);
         let (loaded, crashed) = (surface.loaded, std::mem::take(&mut surface.crashed));
@@ -253,6 +319,7 @@ impl WebView {
         }
         if let Some(old) = old {
             old.into_iter().for_each(|image| cx.drop_image(image, None));
+            self.stir(AFTER_CHANGE);
             cx.notify();
         }
     }
@@ -406,9 +473,10 @@ impl EntityInputHandler for WebView {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        self.touched(window, cx);
         // As keys, a run of typing is one step to undo; a composed text has to end its composition.
         match self.marked.take() {
             None if text.chars().all(|c| c.len_utf16() == 1) => {
@@ -423,9 +491,10 @@ impl EntityInputHandler for WebView {
         _: Option<Range<usize>>,
         text: &str,
         selected: Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        self.touched(window, cx);
         let end = text.encode_utf16().count();
         browser::compose(&self.browser, text, selected.unwrap_or(end..end));
         self.marked = (!text.is_empty()).then(|| text.to_string());
@@ -459,13 +528,7 @@ impl Render for WebView {
         if std::mem::replace(&mut self.focused, focused) != focused {
             browser::focus(&self.browser, focused);
         }
-        let screen = window
-            .refresh_interval(cx)
-            .map_or(60., |time| 1. / time.as_secs_f32());
-        let rate = self.surface.borrow().tiles.rate(screen);
-        if std::mem::replace(&mut self.rate, rate) != rate {
-            browser::frame_rate(&self.browser, rate);
-        }
+        self.beat(window, cx);
         let painted = self.surface.clone();
         let (surface, page, origin) = (
             self.surface.clone(),
@@ -506,11 +569,15 @@ impl Render for WebView {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .child(measure)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key_down(event, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.key_down(event, cx);
+                this.touched(window, cx);
+            }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 browser::key(&this.browser, &event.keystroke, true)
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.touched(window, cx);
                 let at = this.local(event.position);
                 browser::mouse_move(
                     &this.browser,
@@ -532,6 +599,7 @@ impl Render for WebView {
             }))
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 window.focus(&this.focus, cx);
+                this.touched(window, cx);
                 let at = this.local(event.position);
                 browser::mouse_button(
                     &this.browser,
@@ -547,7 +615,10 @@ impl Render for WebView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, _| this.released(event)),
             )
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| this.scroll(event)));
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.scroll(event);
+                this.touched(window, cx);
+            }));
         root.interactivity()
             .on_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| this.released(event)));
         root
@@ -555,6 +626,11 @@ impl Render for WebView {
 }
 
 impl WebView {
+    fn touched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stir(AFTER_INPUT);
+        self.beat(window, cx);
+    }
+
     fn released(&self, event: &MouseUpEvent) {
         let at = self.local(event.position);
         browser::mouse_button(
