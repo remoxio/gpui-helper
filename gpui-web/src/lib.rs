@@ -138,6 +138,11 @@ impl WebView {
                     cx.background_executor()
                         .timer(Duration::from_millis(8))
                         .await;
+                    // Chromium's shutdown, run as the app quits, turns the run loop and so wakes this up while the
+                    // app is still taken: updating the view then would panic.
+                    if !browser::running() {
+                        break;
+                    }
                     // Outside any update: CEF's callbacks only touch the surface.
                     browser::pump();
                     if this

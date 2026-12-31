@@ -101,9 +101,14 @@ pub fn start(data: &Path) -> bool {
 }
 
 pub fn pump() {
-    if STARTED.get() == Some(true) {
+    if running() {
         do_message_loop_work();
     }
+}
+
+// False before Chromium started and from the start of `shutdown` on.
+pub fn running() -> bool {
+    STARTED.get() == Some(true)
 }
 
 pub fn shutdown() {
