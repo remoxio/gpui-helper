@@ -35,6 +35,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
 cp target/release/examples/mail "$app/Contents/MacOS/$name"
 plist "$name" app.remoxio.gpui-web-test "" > "$app/Contents/Info.plist"
 cp -R "$framework" "$app/Contents/Frameworks/"
+# Not needed: Chromium's other languages (its own texts only) and the software 3D driver.
+copy="$app/Contents/Frameworks/Chromium Embedded Framework.framework"
+find "$copy/" -name "*.lproj" ! -name "en.lproj" -prune -exec rm -r {} +
+find "$copy/" -name "*vk_swiftshader*" -exec rm {} +
 for kind in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
     helper="$name Helper$kind"
     contents="$app/Contents/Frameworks/$helper.app/Contents"
