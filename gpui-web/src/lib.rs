@@ -146,7 +146,7 @@ impl WebView {
         pictures: Pictures,
         cx: &mut App,
     ) -> Option<gpui_kit::Entity<Self>> {
-        if !browser::start(data) {
+        if !browser::start(data, cx.reduce_motion()) {
             return None;
         }
         let surface = browser::SharedSurface::default();

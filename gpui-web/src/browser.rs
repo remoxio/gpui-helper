@@ -63,7 +63,7 @@ pub fn run_subprocess() {
         .as_cmd_line()
         .is_some_and(|line| line.has_switch(Some(&"type".into())) == 1)
     {
-        let mut app = OffscreenApp::new();
+        let mut app = OffscreenApp::new(false);
         std::process::exit(execute_process(
             Some(args.as_main_args()),
             Some(&mut app),
@@ -77,7 +77,7 @@ thread_local! {
 }
 
 // Once per run; false when Chromium cannot start.
-pub fn start(data: &Path) -> bool {
+pub fn start(data: &Path, still: bool) -> bool {
     STARTED.get().unwrap_or_else(|| {
         #[cfg(target_os = "macos")]
         crate::mac::join_application();
@@ -92,7 +92,7 @@ pub fn start(data: &Path) -> bool {
             disable_signal_handlers: 1,
             ..Default::default()
         };
-        let mut app = OffscreenApp::new();
+        let mut app = OffscreenApp::new(still);
         let started = initialize(
             Some(args.as_main_args()),
             Some(&settings),
@@ -480,12 +480,19 @@ fn cursor_style(cursor: CursorType) -> gpui_kit::CursorStyle {
 }
 
 wrap_app! {
-    struct OffscreenApp {}
+    struct OffscreenApp {
+        // Less motion wanted: no gliding scroll, and pages are told.
+        still: bool,
+    }
 
     impl App {
         fn on_before_command_line_processing(&self, _process: Option<&CefString>, line: Option<&mut CommandLine>) {
             let Some(line) = line else { return };
             line.append_switch(Some(&"no-startup-window".into()));
+            if self.still {
+                line.append_switch(Some(&"disable-smooth-scrolling".into()));
+                line.append_switch(Some(&"force-prefers-reduced-motion".into()));
+            }
             // Mail never needs WebGL, and nothing here may ask the network on its own.
             line.append_switch(Some(&"disable-3d-apis".into()));
             line.append_switch(Some(&"disable-background-networking".into()));
