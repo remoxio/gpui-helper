@@ -273,6 +273,8 @@ impl WaylandSurfaceState {
         }
         // SparkCommander patch: see `placed_as_modal`.
         let placing = params.kind == WindowKind::Floating && xdg_parent.is_some() && crate::linux::placed_as_modal();
+        // SparkCommander patch: a Floating window is placed over its parent, then let go of it.
+        let detach = params.kind == WindowKind::Floating && xdg_parent.is_some();
 
         let dialog = if params.kind == WindowKind::Dialog {
             let dialog = globals.dialog.as_ref().map(|dialog| {
@@ -317,6 +319,7 @@ impl WaylandSurfaceState {
             decoration,
             dialog,
             placing,
+            detach,
         }))
     }
 }
@@ -328,6 +331,8 @@ pub struct WaylandXdgSurfaceState {
     dialog: Option<XdgDialogV1>,
     /// SparkCommander patch: modal until first shown, see `placed_as_modal`.
     placing: bool,
+    /// SparkCommander patch: a child only until first shown, so that it is raised and minimized on its own.
+    detach: bool,
 }
 
 pub struct WaylandLayerSurfaceState {
@@ -538,6 +543,7 @@ impl WaylandSurfaceState {
                 decoration: _decoration,
                 dialog,
                 placing: _,
+                detach: _,
             }) => {
                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                 if let Some(dialog) = dialog {
@@ -1057,6 +1063,9 @@ impl WaylandWindowStatePtr {
                 if let Some(dialog) = &xdg.dialog {
                     dialog.unset_modal();
                 }
+            }
+            if std::mem::take(&mut xdg.detach) {
+                xdg.toplevel.set_parent(None);
             }
         }
         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
